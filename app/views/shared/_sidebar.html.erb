@@ -76,7 +76,7 @@
       </ul>
     </li>
 
-    <% data_tables_controllers = %w[directions languages sources books canons canon_books text_unit_types text_contents name_mappings text_translations dictionary_entries] %>
+    <% data_tables_controllers = %w[directions languages sources books canons canon_books book_briefs text_unit_types text_contents name_mappings text_translations dictionary_entries] %>
     <% data_tables_active = data_tables_controllers.include?(controller_name) %>
 
     <!-- Data Tables (Collapsible Group) -->
@@ -121,6 +121,11 @@
             <div data-i18n="Canon Books">Canon Books</div>
           <% end %>
         </li>
+        <li class="menu-item <%= 'active' if controller_name == 'book_briefs' %>">
+          <%= link_to admin_book_briefs_path, class: "menu-link" do %>
+            <div data-i18n="Book Briefs">Book Briefs</div>
+          <% end %>
+        </li>
         <li class="menu-item <%= 'active' if controller_name == 'text_unit_types' %>">
           <%= link_to admin_text_unit_types_path, class: "menu-link" do %>
             <div data-i18n="Text Unit Types">Text Unit Types</div>
@@ -139,6 +144,55 @@
         <li class="menu-item <%= 'active' if controller_name == 'dictionary_entries' %>">
           <%= link_to admin_dictionary_entries_path, class: "menu-link" do %>
             <div data-i18n="Dictionary">Dictionary</div>
+          <% end %>
+        </li>
+      </ul>
+    </li>
+
+    <% governance_active = %w[rules workflow_rules corpus_sources].include?(controller_name) %>
+
+    <!-- Governance (Collapsible Group) -->
+    <li class="menu-item <%= 'open active' if governance_active %>">
+      <a class="menu-link menu-toggle" href="javascript:void(0);">
+        <i class="menu-icon icon-base ri ri-shield-check-line"></i>
+        <div data-i18n="Governance">Governance</div>
+      </a>
+      <ul class="menu-sub">
+        <li class="menu-item <%= 'active' if controller_name == 'rules' %>">
+          <%= link_to admin_rules_path, class: "menu-link" do %>
+            <div data-i18n="Rules">Rules</div>
+          <% end %>
+        </li>
+        <li class="menu-item <%= 'active' if controller_name == 'workflow_rules' %>">
+          <%= link_to admin_workflow_rules_path, class: "menu-link" do %>
+            <div data-i18n="Workflow Rules">Workflow Rules</div>
+          <% end %>
+        </li>
+        <li class="menu-item <%= 'active' if controller_name == 'corpus_sources' %>">
+          <%= link_to admin_corpus_sources_path, class: "menu-link" do %>
+            <div data-i18n="Corpus Sources">Corpus Sources</div>
+          <% end %>
+        </li>
+      </ul>
+    </li>
+
+    <% operations_active = %w[translation_runs decision_trails].include?(controller_name) %>
+
+    <!-- Operations (Collapsible Group) -->
+    <li class="menu-item <%= 'open active' if operations_active %>">
+      <a class="menu-link menu-toggle" href="javascript:void(0);">
+        <i class="menu-icon icon-base ri ri-flow-chart"></i>
+        <div data-i18n="Operations">Operations</div>
+      </a>
+      <ul class="menu-sub">
+        <li class="menu-item <%= 'active' if controller_name == 'translation_runs' %>">
+          <%= link_to admin_translation_runs_path, class: "menu-link" do %>
+            <div data-i18n="Translation Runs">Translation Runs</div>
+          <% end %>
+        </li>
+        <li class="menu-item <%= 'active' if controller_name == 'decision_trails' %>">
+          <%= link_to admin_decision_trails_path, class: "menu-link" do %>
+            <div data-i18n="Decision Trail">Decision Trail</div>
           <% end %>
         </li>
       </ul>

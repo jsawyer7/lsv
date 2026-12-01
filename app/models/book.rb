@@ -1,6 +1,7 @@
 class Book < ApplicationRecord
   has_many :canon_books, dependent: :destroy
   has_many :canons, through: :canon_books
+  has_many :book_briefs, dependent: :restrict_with_error
   
   validates :code, presence: true, uniqueness: true
   validates :std_name, presence: true

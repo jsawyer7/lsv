@@ -1,6 +1,7 @@
 class Source < ApplicationRecord
   belongs_to :language
   belongs_to :text_unit_type, optional: true
+  has_many :corpus_sources, dependent: :restrict_with_error
   
   validates :code, presence: true, uniqueness: true
   validates :name, presence: true

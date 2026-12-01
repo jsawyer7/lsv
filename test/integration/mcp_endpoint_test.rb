@@ -4,7 +4,7 @@ class McpEndpointTest < ActionDispatch::IntegrationTest
   self.fixture_table_names = []
 
   setup do
-    @connection = GrokBotConnection.create!(name: 'Bot', scopes: GrokBotConnection::SCOPES.keys)
+    @connection = GrokBotConnection.create!(name: 'Bot', bot_name: 'Manager', scopes: GrokBotConnection::SCOPES.keys)
     @token = @connection.plain_token
 
     greek = Language.unscoped.create!(code: 'grc', name: 'Greek')
@@ -68,9 +68,15 @@ class McpEndpointTest < ActionDispatch::IntegrationTest
   test 'lists only the tools of the allowed data groups, all marked read-only' do
     tools = rpc('tools/list')['result']['tools']
     assert_equal LsvMcp::Server::TOOLS.map(&:tool_name).sort, tools.map { |t| t['name'] }.sort
-    tools.each do |t|
+    # Every tool is read-only except the three write tools.
+    write_tools = %w[record_decision update_translation_run write_final_verse]
+    tools.reject { |t| write_tools.include?(t['name']) }.each do |t|
       assert_equal({ 'readOnlyHint' => true, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false },
                    t['annotations'].slice('readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'), t['name'])
+    end
+    write_tools.each do |name|
+      annotations = tools.find { |t| t['name'] == name }['annotations']
+      assert_equal [false, false, false], annotations.values_at('readOnlyHint', 'destructiveHint', 'openWorldHint'), name
     end
 
     @connection.update!(scopes: %w[dictionary])

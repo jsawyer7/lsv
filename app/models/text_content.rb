@@ -11,6 +11,7 @@ class TextContent < ApplicationRecord
   has_many :text_translations, dependent: :destroy
   has_many :canon_text_contents, dependent: :destroy
   has_many :canons, through: :canon_text_contents
+  has_many :text_content_revisions, dependent: :restrict_with_error # earlier approved verses are history: never lose them
   has_many :tokens, -> { order(:position) }, class_name: 'TextContentToken', dependent: :delete_all
 
   # Sources imported verbatim from files. AI population must never write to

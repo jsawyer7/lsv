@@ -1,5 +1,5 @@
 ActiveAdmin.register GrokBotConnection do
-  permit_params :name, :description, :enabled, scopes: []
+  permit_params :name, :description, :bot_name, :enabled, scopes: []
 
   menu false
   actions :all
@@ -217,6 +217,10 @@ ActiveAdmin.register GrokBotConnection do
               end
             end
             div class: "mt-3 pt-3 border-top small" do
+              strong "Speaks as: "
+              span connection.bot_name || "— none —"
+            end
+            div class: "mt-3 pt-3 border-top small" do
               strong "Tools exposed (#{tools.size}): "
               if tools.empty?
                 span "none — enable at least one data group.", class: "text-danger"
@@ -295,7 +299,9 @@ ActiveAdmin.register GrokBotConnection do
         f.inputs do
           f.input :name, hint: "e.g. the Bot's name in Grok Bot", input_html: { class: "form-control" }
           f.input :description, as: :text, input_html: { rows: 3, class: "form-control" }
-          f.input :scopes, as: :check_boxes, label: "Data the Bot can read",
+          f.input :bot_name, as: :select, collection: GrokBotConnection::BOT_NAMES, include_blank: "— none —",
+                             hint: "Which LSV bot this connection speaks as. Required for any WRITE access. What the Bot writes is recorded under this name, never one the Bot supplies."
+          f.input :scopes, as: :check_boxes, label: "Data the Bot can read / write",
                            collection: GrokBotConnection::SCOPES.map { |key, label| ["#{key.titleize} — #{label}", key] }
           f.input :enabled, as: :boolean, label: "Enabled (the token works)"
         end

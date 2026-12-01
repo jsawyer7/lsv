@@ -1,4 +1,4 @@
-# Model Context Protocol endpoint for Grok Bot custom connectors (read-only).
+# Model Context Protocol endpoint for Grok Bot custom connectors (read-only except record_decision).
 #
 # The Bot sends JSON-RPC over HTTP POST to /mcp with a GrokBotConnection token
 # in "Authorization: Bearer <token>" or "X-LSV-Token: <token>". The connection
@@ -10,6 +10,7 @@ class McpController < ActionController::API
   # against what LSV actually received.
   DISCOVERY_METHODS = %w[initialize tools/list].freeze
 
+  before_action :forbid_caching
   before_action :require_https
   before_action :authenticate_connection
 
@@ -41,11 +42,22 @@ class McpController < ActionController::API
     # Rails would otherwise label the body text/html; MCP clients reject anything
     # but application/json or text/event-stream.
     response.content_type = content_type if content_type
+    forbid_caching
+    response.headers.delete('ETag')
+    response.headers.delete('Last-Modified')
     self.status = status
     self.response_body = body
   end
 
   private
+
+  # Nothing from LSV may be cached on the Bot's side or by anything in between: the single source of
+  # truth is LSV, and every answer must be the live one (including errors such as 401).
+  def forbid_caching
+    response.headers['Cache-Control'] = 'no-store, no-cache, max-age=0, must-revalidate'
+    response.headers['Pragma'] = 'no-cache'
+    response.headers['Expires'] = '0'
+  end
 
   def discovery_request
     message = JSON.parse(request.raw_post)
