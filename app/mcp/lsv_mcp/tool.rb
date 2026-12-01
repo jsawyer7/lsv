@@ -24,6 +24,21 @@ module LsvMcp
         @scope = name.to_s
       end
 
+      # Only a tool that calls writes_data! may write; it then runs in a normal (read-write)
+      # transaction. Every other tool runs in a Postgres READ ONLY transaction.
+      def writes_data!
+        @writes = true
+      end
+
+      def writes?
+        @writes == true
+      end
+
+      # What is stored in the audit log for a call (a write tool leaves large payloads out).
+      def loggable_arguments(args)
+        args
+      end
+
       # MCP::Tool resets annotations on every subclass; without these hints a
       # client treats the tool as destructive and may ask a human to approve it.
       def inherited(subclass)
@@ -40,7 +55,9 @@ module LsvMcp
         begin
           raise Error, "This connection is not allowed to read #{scope} data." unless connection.scope?(scope)
 
-          data = read_only { new.run(**args) }
+          tool = new
+          tool.connection = connection
+          data = send(writes? ? :read_write : :read_only) { tool.run(**args) }
         rescue Error => e
           error = e.message
         rescue ActiveRecord::QueryCanceled
@@ -61,6 +78,13 @@ module LsvMcp
 
       private
 
+      def read_write
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute("SET LOCAL statement_timeout = '#{STATEMENT_TIMEOUT}'")
+          yield
+        end
+      end
+
       def read_only
         ActiveRecord::Base.transaction(requires_new: true) do
           conn = ActiveRecord::Base.connection
@@ -74,7 +98,7 @@ module LsvMcp
         GrokBotToolCall.create!(
           grok_bot_connection: connection,
           tool_name: tool_name,
-          arguments: args,
+          arguments: loggable_arguments(args),
           status: error ? 'error' : 'ok',
           error_message: error,
           result_count: data.is_a?(Hash) ? data[:count] : nil,
@@ -86,6 +110,9 @@ module LsvMcp
         Rails.logger.error("[LsvMcp] could not record tool call: #{e.class}: #{e.message}")
       end
     end
+
+    # The GrokBotConnection making this call (set by Tool.call).
+    attr_accessor :connection
 
     private
 
