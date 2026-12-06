@@ -19,12 +19,13 @@ class DecisionTrailTest < ActiveSupport::TestCase
 
   test 'schema matches the spec' do
     cols = DecisionTrail.columns_hash
-    assert_equal %w[bot_name client_request_id confidence created_at decision_id id output_text output_type round_number rule_ids_cited translation_run_id], cols.keys.sort
+    assert_equal %w[bot_name client_request_id confidence created_at decision_id id output_text output_type recorded_by round_number rule_ids_cited translation_run_id], cols.keys.sort
     assert_equal [:integer, :text], cols.values_at('round_number', 'output_text').map(&:type)
     assert cols['rule_ids_cited'].array
-    cols.except('confidence', 'client_request_id').each_value { |c| refute c.null }
+    cols.except('confidence', 'client_request_id', 'recorded_by').each_value { |c| refute c.null }
     assert cols['confidence'].null
     assert cols['client_request_id'].null
+    assert cols['recorded_by'].null, 'rows written before recorded_by existed have none'
     refute_includes cols.keys, 'updated_at'
     assert DecisionTrail.connection.foreign_keys(:decision_trails).any? { |fk| fk.to_table == 'translation_runs' && fk.column == 'translation_run_id' }
     assert DecisionTrail.connection.indexes(:decision_trails).any? { |i| i.columns == %w[decision_id] && i.unique }

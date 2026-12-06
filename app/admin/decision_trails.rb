@@ -42,6 +42,7 @@ ActiveAdmin.register DecisionTrail do
       row(:translation_run) { |d| link_to d.translation_run.translation_run_id, admin_translation_run_path(d.translation_run) }
       row :round_number
       row :bot_name
+      row(:recorded_by) { |d| d.recorded_by.presence || "—" }
       row :output_type
       row :confidence
       row(:rule_ids_cited) { |d| d.rule_ids_cited.join(", ").presence || "—" }

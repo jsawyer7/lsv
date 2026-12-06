@@ -246,10 +246,10 @@ class DecisionTrailSpecTest < ActionDispatch::IntegrationTest
     assert_equal 5, DecisionTrail.count
   end
 
-  test 'DT-5.2 a bot reads Decision Trail rows only for runs assigned to it; the Manager and bot-less admin tokens read all (Jeff)' do
+  test 'DT-5.2 every bot reads the whole Decision Trail of every run, whoever wrote it and whether or not the run is assigned to it (Jeff: bots work together)' do
     record('Translator', output_text: 'Translator draft.')
     record('Rules Checker', output_type: 'review', output_text: 'Checker review.')
-    # other bots of the SAME (assigned) run are readable, in workflow order
+    # other bots' rows of the same run are readable, in workflow order
     judge = @writers['Judge']
     seen = mcp_data(judge, 'list_decisions', { translation_run_id: @run.translation_run_id })['decisions']
     assert_equal ['Translator draft.', 'Checker review.'], seen.map { |d| d['output_text'] }
@@ -259,37 +259,31 @@ class DecisionTrailSpecTest < ActionDispatch::IntegrationTest
     assert_equal ['Rules Checker'], only.map { |d| d['bot_name'] }
     assert_equal ['Translator', 'Rules Checker', 'Judge'], @run.assigned_bots
 
-    # another run, assigned only to Lexicon
+    # another run, assigned only to Lexicon: still readable by EVERY bot
     other = make_run(text_content: make_verse(verse: '2'), status: 'in_progress', assigned_bots: ['Lexicon'])
-    secret = DecisionTrail.create!(translation_run: other, bot_name: 'Lexicon', round_number: 1, output_type: 'word_file', output_text: 'Private lexicon notes.')
-
-    # an assigned bot reads it ...
-    assert_equal ['Private lexicon notes.'], mcp_data(@writers['Lexicon'], 'list_decisions', { translation_run_id: other.translation_run_id })['decisions'].map { |d| d['output_text'] }
-    # ... a bot that is not assigned to it never does (list or get), and the answer leaks nothing
-    [@writers['Judge'], @writers['Translator'], @writers['Book Owner']].each do |bot|
-      error, text = mcp(bot, 'list_decisions', { translation_run_id: other.translation_run_id })
-      assert error
-      assert_match(/not assigned to you/, text)
-      refute_match(/Private lexicon/, text)
-      error, text = mcp(bot, 'get_decision', { decision_id: secret.decision_id })
-      assert error
-      refute_match(/Private lexicon/, text)
+    row = DecisionTrail.create!(translation_run: other, bot_name: 'Lexicon', round_number: 1, output_type: 'word_file', output_text: 'Lexicon notes.')
+    BOTS.each do |bot|
+      assert_equal ['Lexicon notes.'], mcp_data(@writers[bot], 'list_decisions', { translation_run_id: other.translation_run_id })['decisions'].map { |d| d['output_text'] }, bot
+      assert_equal 'Lexicon notes.', mcp_data(@writers[bot], 'get_decision', { decision_id: row.decision_id })['decision']['output_text'], bot
     end
-    # and the Lexicon bot cannot read the first run, which it is not assigned to
-    assert mcp(@writers['Lexicon'], 'list_decisions', { translation_run_id: @run.translation_run_id }).first
-    assert mcp(@writers['Lexicon'], 'get_decision', { decision_id: seen.first['decision_id'] }).first
+    # ... and the Lexicon bot, which is not assigned to the first run, reads it too
     refute_includes @run.assigned_bots, 'Lexicon'
+    assert_equal 2, mcp_data(@writers['Lexicon'], 'list_decisions', { translation_run_id: @run.translation_run_id })['decisions'].size
+    assert mcp_data(@writers['Lexicon'], 'get_decision', { decision_id: seen.first['decision_id'] })['decision']
 
-    # the Manager routes and reports, so it reads every run
+    # the Manager, a token with no bot identity (Jeff / admin) and a read-only group member read everything as well
     manager = bot_connection('Manager', %w[decision_trail])
-    assert_equal 1, mcp_data(manager, 'list_decisions', { translation_run_id: other.translation_run_id })['decisions'].size
-    assert_equal 2, mcp_data(manager, 'list_decisions', { translation_run_id: @run.translation_run_id })['decisions'].size
-    assert mcp_data(manager, 'get_decision', { decision_id: secret.decision_id })['decision']
-    # a token with no bot identity (Jeff / admin) reads everything; admins also read it all in the dashboard
     reader = bot_connection(nil, %w[decision_trail])
-    assert_equal 1, mcp_data(reader, 'list_decisions', { translation_run_id: other.translation_run_id })['decisions'].size
+    [manager, reader].each do |c|
+      assert_equal 1, mcp_data(c, 'list_decisions', { translation_run_id: other.translation_run_id })['decisions'].size
+      assert_equal 2, mcp_data(c, 'list_decisions', { translation_run_id: @run.translation_run_id })['decisions'].size
+    end
+    # reading is a scope: without decision_trail nothing is readable, and a reader cannot write
+    scripture_only = bot_connection('Judge', %w[scripture])
+    assert mcp(scripture_only, 'list_decisions', { translation_run_id: @run.translation_run_id }).first
+    assert mcp(reader, 'record_decision', { translation_run_id: @run.translation_run_id, round_number: 1, output_type: 'draft', output_text: 'x' }).first
     sign_in spec_admin
-    get admin_decision_trail_path(secret)
+    get admin_decision_trail_path(row)
     assert_response :success
   end
 

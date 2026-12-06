@@ -15,8 +15,12 @@ Cross-cutting guarantees used by many rows:
 - **Versioned tables** (`book_briefs`, `corpus_sources`, `rules`, `workflow_rules`): unique `<id> + version`; one active row per id;
   never deleted and identity/content columns never updated (model **and** database triggers); an "update" inserts the next version.
 - **Append-only** (`decision_trails`): database trigger rejects UPDATE / DELETE / TRUNCATE.
-- **MCP**: every tool runs in a read-only transaction except three explicit write tools
-  (`record_decision`, `update_translation_run`, `write_final_verse`); none can edit/delete anything else.
+- **MCP**: every tool runs in a read-only transaction except three explicit write tools: `record_decision` (any bot with
+  the write scope appends its own row), and the Manager-only `update_translation_run` (one field: the run's outcome) and
+  `write_final_verse`. None can edit/delete anything else. Rules, Workflow Rules, Corpus Sources and Translation Runs are
+  otherwise read-only over MCP; they are created and changed in the admin UI or by the app layer.
+- **Bot groups** (section 7): permissions come from a group code (RL, TR ...) that every bot of a team inherits, or from the
+  connection itself when it has no group. A connection's name is free text and carries no permission.
 - **Writes by people**: only the admin dashboard, only users with role `admin`.
 - **No caching**: every `/mcp` response (including errors) carries `Cache-Control: no-store`, no ETag, and answers are always live.
 
@@ -138,7 +142,7 @@ Cross-cutting guarantees used by many rows:
 | DT-1.2 | Store every bot's output per round of a Translation Run so any verse can be audited end to end. | ✅ | One row per output, tied to run, round and bot; admin run page shows the trail; the run points to its verse. |
 | DT-2.1 | decision_id: stable ID, format DT-001. | ✅ | Auto `DT-001…`; CHECK; immutable. |
 | DT-2.2 | translation_run_id: FK to Translation Runs. | ✅ | FK `decision_trails.translation_run_id → translation_runs.id`. |
-| DT-2.3 | bot_name: Lexicon, Book Owner, Translator, Rules Checker, or Judge. | ✅ | CHECK; taken from the Bot's connection, never from its input. |
+| DT-2.3 | bot_name: Lexicon, Book Owner, Translator, Rules Checker, or Judge. | ✅ | CHECK; the role of the Bot's connection (its group's role, or its own), never taken from its input. |
 | DT-2.4 | round_number: integer. | ✅ | Integer 1…2 and never ahead of the run's current round (follows the Translation Runs round cap). |
 | DT-2.5 | output_type: word_file, context_note, draft, review, ruling, or escalation. | ✅ | Model validation + database CHECK; the MCP schema offers exactly these values. |
 | DT-2.6 | output_text: the bot's full output. | ✅ | Stored exactly (unicode, newlines). Jeff's ruling: the 200,000-character cap is acceptable, and a write over it is **rejected with an error, never truncated** (checked by the JSON schema, the tool and the model; nothing is stored). |
@@ -150,8 +154,8 @@ Cross-cutting guarantees used by many rows:
 | DT-4.1 | Keep decision_id immutable. | ✅ | Read-only model + trigger. |
 | DT-4.2 | Make the table append-only. | ✅ | Trigger rejects UPDATE/DELETE/TRUNCATE. |
 | DT-4.3 | Never update or delete rows. | ✅ | As above; no admin edit route; no MCP edit/delete tool. |
-| DT-5.1 | Let bots write their own outputs via MCP. | ✅ | `record_decision` (scope `decision_trail_write`, bot name from the connection). |
-| DT-5.2 | Let bots read other bots' outputs in the same run as the workflow requires. | ✅ | `list_decisions` / `get_decision` (scope `decision_trail`). Jeff's ruling: a bot reads Decision Trail rows **only for runs it is assigned to** (`assigned_bots`); no bot reads another run's trail. The Manager reads all runs; a token with no bot identity (Jeff / admin) and admins in the dashboard read everything. |
+| DT-5.1 | Let bots write their own outputs via MCP. | ✅ | `record_decision` (scope `decision_trail_write`, role from the connection). Append only: there is no edit or delete tool. |
+| DT-5.2 | Let bots read other bots' outputs in the same run as the workflow requires. | ✅ | `list_decisions` / `get_decision` (scope `decision_trail`). Jeff's ruling (Dec 2026, replaces the earlier assigned-runs-only ruling): bots work together, so **every bot reads the whole Decision Trail of every run**. `assigned_bots` no longer limits reading; it is informational. |
 | DT-5.3 | Never let a bot edit or delete another bot's row. | ✅ | No bot can edit or delete any row; a bot cannot write as another bot. |
 | DT-6.1 | Route every read and write through MCP. | ✅ | The dashboard is read-only for the trail; bots use MCP only. |
 | DT-6.2 | Cache nothing on the Grokbot side. | ⚠️ | Server side only (see BB-5.2). |
@@ -174,23 +178,42 @@ Cross-cutting guarantees used by many rows:
 | TR-2.4 | corpus: Hebrew OT, Greek OT/LXX, Greek NT, or Quran. | ✅ | Model validation + database CHECK; a challenge must match its parent's corpus. |
 | TR-2.5 | text_content_id: FK to Text Contents. | ✅ | Foreign key `translation_runs.text_content_id → text_contents.id` (uuid, NOT NULL). |
 | TR-2.6 | source_id: FK to Sources. | ✅ | FK; must be the verse's source and an active Corpus Sources binding for the corpus. |
-| TR-2.7 | status: queued, in_progress, rules_review, judge_review, escalated, approved, or rejected. | ✅ | Model validation + database CHECK. Bots follow an allowed-moves table and only the Judge can approve/reject; admins can set any status. |
-| TR-2.8 | current_round: integer; maximum of 2 before escalating to Jeff. | ✅ | CHECK 1…2; going back from round 2 escalates automatically. |
+| TR-2.7 | status: queued, in_progress, rules_review, judge_review, escalated, approved, or rejected. | ✅ | Model validation + database CHECK. The app moves runs along an allowed-moves table (`advance!`); admins can set any status. Over MCP only the Manager can set approved/rejected (see BA-2.1). |
+| TR-2.8 | current_round: integer; maximum of 2 before escalating to Jeff. | ✅ | CHECK 1…2; the app's `advance!` starts round 2 when work goes back and escalates instead of a third round. Bots cannot change the round. |
 | TR-2.9 | assigned_bots | ✅ | `varchar[]` of known bot names (CHECK). Set by admins. |
-| TR-2.10 | token_counts: store per-bot usage. | ✅ | `jsonb` object keyed by bot: input_tokens, output_tokens, calls. |
-| TR-2.11 | started_at | ✅ | Set when a run first reaches in_progress. |
-| TR-2.12 | completed_at | ✅ | Set when a run is approved or rejected. |
+| TR-2.10 | token_counts: store per-bot usage. | ✅ | `jsonb` object keyed by bot: input_tokens, output_tokens, calls. Recorded by the app layer (`add_tokens!`) or an admin; bots read it but cannot report it. |
+| TR-2.11 | started_at | ✅ | Set by `advance!` when a run first reaches in_progress. |
+| TR-2.12 | completed_at | ✅ | Set when a run is approved or rejected (by the Manager's outcome or `advance!`). |
 | TR-2.13 | created_by | ✅ | The admin who created it. |
 | TR-2.14 | notes | ✅ | Free text edited by admins only; bots cannot write notes. |
 | TR-3.1 | Point each run to one Text Contents row. | ✅ | `text_content_id` NOT NULL. |
-| TR-3.2 | Have the Manager write the final approved verse to Text Contents.lsv_literal_reconstruction after Judge approval. | ✅ | `write_final_verse`: Manager only, run must be `approved` (only the Judge can set that), writes that one column only. |
+| TR-3.2 | Have the Manager write the final approved verse to Text Contents.lsv_literal_reconstruction after Judge approval. | ✅ | `write_final_verse`: Manager only, run must be `approved` (the Manager records that once the Judge's ruling is in the Decision Trail), writes that one column only. |
 | TR-3.3 | Never store verse text in Operations. | ✅ | Client clarification: means the **final approved verse** is never stored in an Operations table. Translation Runs hold metadata only (status, rounds, bots, token counts) and return a verse *reference*; the audit log stores length + digest only. Drafts are kept only as Decision Trail audit records. |
 | TR-3.4 | Spec the Decision Trail table later. | ✅ | Built (section 5) and linked to runs. |
 | TR-4.1 | Keep translation_run_id immutable. | ✅ | Model refuses a change and a database trigger rejects it. |
 | TR-4.2 | Update the same row on status changes. | ✅ | Status moves update the row in place. |
 | TR-4.3 | Create new rows for challenges via parent_run_id. | ✅ | A challenge is a new row pointing at the disputed run. |
-| TR-5.1 | Let bots read and update status and token fields via MCP. | ✅ | `get_translation_run`, `list_translation_runs`, `update_translation_run` (status + tokens only). |
+| TR-5.1 | Let bots read and update status and token fields via MCP. | 🔀 | Jeff's ruling (Dec 2026): Translation Runs are **read-only** for bots (`get_translation_run`, `list_translation_runs`); the app layer moves runs and counts tokens. The one exception is a single field the Manager may update: the status, to approved or rejected (BA-2.1). |
 | TR-5.2 | Never let bots delete runs or alter parent_run_id. | ✅ | No such tool; `parent_run_id` frozen by model and trigger; runs can't be deleted by anyone. |
-| TR-5.3 | Allow admin overrides via the dashboard only. | ✅ | Admin edit page overrides status, round, assignments, tokens, timestamps, notes; identity fields stay fixed. |
+| TR-5.3 | Allow admin overrides via the dashboard only. | ✅ | Admin edit page overrides status, round, assignments, tokens, timestamps, notes; identity fields stay fixed. Over MCP not even the Manager can change anything but the outcome. |
 | TR-6.1 | Route every read through MCP. | ✅ | Bots read runs only via `/mcp`. |
 | TR-6.2 | Cache nothing on the Grokbot side. | ⚠️ | Server side only (see BB-5.2). |
+
+## 7. Bot access (Jeff's rulings, Dec 2026)
+
+Not a spec document but the client's later instructions on who may read and write what over MCP, and how many bots get
+their permissions. Each line is traceable like the rows above (tests in `test/spec/bot_access_spec_test.rb`).
+
+| ID | Spec line | Status | Implementation / note |
+|---|---|---|---|
+| BA-1.1 | (Jeff) Governance (Rules, Workflow Rules, Corpus Sources) is read-only for bots. | ✅ | Scope `governance` has only read tools (`list_rules`, `get_rule`, `list_workflow_rules`, `get_workflow_rule`, `get_corpus_sources`); no MCP tool creates or changes them. |
+| BA-1.2 | (Jeff) Translation Runs are read-only for bots. | ✅ | Scope `translation_runs` = `get_translation_run`, `list_translation_runs`. Bots cannot create, delete, move, re-round, count tokens or annotate a run. The only exception is BA-2.1. |
+| BA-1.3 | (Jeff) The Decision Trail is write for bots, with no edit and no delete. | ✅ | `record_decision` appends the bot's own row; no tool edits or deletes; the table is append-only (model + database trigger). |
+| BA-1.4 | (Jeff) Bots need to read everything, as they work together to get final answers. | ✅ | Every bot with `decision_trail` reads every run's whole trail (DT-5.2); Governance, runs, briefs and verses are readable by scope. |
+| BA-2.1 | (Jeff) Make a single field available to MCP: update the run's status once it is complete. | ✅ | `update_translation_run` (scope `translation_runs_write`, Manager only): status approved or rejected, only from `judge_review` and only once the Judge's `ruling` for the current round is in the Decision Trail. Repeating the same outcome is a harmless retry; nothing else about the run can be sent. |
+| BA-2.2 | (Jeff) The app layer creates runs and otherwise moves them through their statuses. | ✅ | `TranslationRun#advance!` (allowed moves, rounds, escalation, started_at/completed_at) and `add_tokens!` for the app; admin dashboard overrides. No MCP tool calls them. |
+| BA-3.1 | (Jeff) Many bots: do not align a bot name to the permission. | ✅ | A connection's `name` is free text and carries no permission. Permissions come from its group's (or its own) scopes; the role it speaks as comes from the group (or its own `bot_name`). |
+| BA-3.2 | (Jeff) A coded prefix identifies the permission set: "RL - Rules Bot Team #1" and "#2" both inherit RL. | ✅ | `BotGroup` (code RL, TR ...; admin page *Bot Groups*). A connection picks a group and inherits its scopes and role at every request: a new team member needs nothing else, and editing the group changes every member at once. The group is a field, not parsed from the name, so a typo cannot grant access. |
+| BA-3.3 | (Added) With teams, keep which bot wrote each Decision Trail row. | ✅ | `decision_trails.recorded_by` = the connection's name, set by the server (never an input), shown in `get_decision`, `list_decisions` and the dashboard. |
+| BA-4.1 | (Jeff) Rules and Workflow Rules are not created via MCP; create them in the UI. | ✅ | Admin pages create and edit Rules and Workflow Rules; there is no MCP write tool for them. |
+| BA-4.2 | (Jeff) UI records carry an active flag so previous rules are kept as history. | ✅ | Status active/draft on create; saving an edit inserts the next version and retires the previous active one; versions are never deleted, only the active one is served to bots. |

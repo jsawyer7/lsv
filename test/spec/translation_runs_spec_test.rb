@@ -12,9 +12,9 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
     @verse = make_verse(content: VERSE)
     @w = run_world
     @run = make_run(text_content: @verse)
-    scopes = %w[translation_runs translation_runs_write]
-    @bots = %w[Lexicon Book\ Owner Translator Rules\ Checker Judge].to_h { |b| [b, bot_connection(b, scopes)] }
-    @manager = bot_connection('Manager', scopes + %w[verse_write])
+    # Bots only READ runs. The Manager alone can set one field (the outcome) and write the final verse.
+    @bots = %w[Lexicon Book\ Owner Translator Rules\ Checker Judge].to_h { |b| [b, bot_connection(b, %w[translation_runs decision_trail_write])] }
+    @manager = bot_connection('Manager', %w[translation_runs translation_runs_write verse_write])
     @reader = bot_connection(nil, %w[translation_runs])
   end
 
@@ -22,8 +22,13 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
     make_run(**{ text_content: @verse }.merge(a))
   end
 
-  def step(bot, to, run: @run, **extra)
-    mcp(@bots[bot] || @manager, 'update_translation_run', { translation_run_id: run.translation_run_id, status: to }.merge(extra))
+  # The Manager records the outcome over MCP (the only run field a bot can change).
+  def outcome(to, run: @run, **extra)
+    mcp(@manager, 'update_translation_run', { translation_run_id: run.translation_run_id, status: to }.merge(extra))
+  end
+
+  def judge_rules!(run = @run, round: run.current_round)
+    DecisionTrail.create!(translation_run: run, bot_name: 'Judge', round_number: round, output_type: 'ruling', output_text: 'Ruling.')
   end
 
   def get_run(run = @run)
@@ -128,15 +133,18 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
     assert_equal [1, 2], [@run.current_round, TranslationRun::MAX_ROUNDS]
     db_rejects { @run.update_columns(current_round: 3) }
     refute run_row.dup.tap { |r| r.current_round = 3 }.valid?
-    step('Translator', 'in_progress') # queued -> in_progress is allowed for any bot
-    step('Translator', 'rules_review')
-    assert_equal 2, step('Rules Checker', 'in_progress').last['translation_run']['current_round']
-    step('Translator', 'rules_review')
-    step('Rules Checker', 'judge_review')
-    error, got = step('Judge', 'in_progress')
-    refute error
-    assert_equal ['escalated', 2, true], [got['translation_run']['status'], got['translation_run']['current_round'], got['auto_escalated']]
-    assert_match(/Jeff/, got['message'])
+    # the app moves the run (bots cannot): going back starts round 2, and a third round escalates to Jeff
+    @run.advance!('in_progress')
+    @run.advance!('rules_review')
+    assert_equal 2, @run.advance!('in_progress')[:current_round]
+    assert_equal 2, get_run['current_round']
+    @run.advance!('rules_review')
+    @run.advance!('judge_review')
+    res = @run.advance!('in_progress')
+    assert_equal ['escalated', 2, true], [res[:status], res[:current_round], res[:auto_escalated]]
+    assert_equal 'escalated', get_run['status']
+    assert outcome('approved').first, 'an escalated run is Jeff\'s: no bot can approve it'
+    assert_equal 2, @run.reload.current_round
   end
 
   test 'TR-2.9 assigned_bots lists the bots on the run' do
@@ -152,9 +160,12 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
   test 'TR-2.10 token_counts stores per-bot usage' do
     assert_equal :jsonb, TranslationRun.columns_hash['token_counts'].type
     assert_equal({}, @run.token_counts)
-    mcp_data(@bots['Judge'], 'update_translation_run', { translation_run_id: 'TR-001', input_tokens: 100, output_tokens: 20 })
-    mcp_data(@bots['Judge'], 'update_translation_run', { translation_run_id: 'TR-001', input_tokens: 5 })
-    mcp_data(@bots['Translator'], 'update_translation_run', { translation_run_id: 'TR-001', input_tokens: 7, output_tokens: 3 })
+    # token usage is recorded by the app layer (add_tokens!); bots can read it but not report it
+    @run.add_tokens!('Judge', input_tokens: 100, output_tokens: 20)
+    @run.add_tokens!('Judge', input_tokens: 5, output_tokens: 0)
+    @run.add_tokens!('Translator', input_tokens: 7, output_tokens: 3)
+    assert outcome('approved', input_tokens: 1).first, 'the outcome tool takes no token counts'
+    assert mcp(@bots['Judge'], 'update_translation_run', { translation_run_id: 'TR-001', input_tokens: 1 }).first
     assert_equal({ 'Judge' => { 'input_tokens' => 105, 'output_tokens' => 20, 'calls' => 2 }, 'Translator' => { 'input_tokens' => 7, 'output_tokens' => 3, 'calls' => 1 } }, get_run['token_counts'])
     refute @run.reload.update(token_counts: { 'Judge' => { 'input_tokens' => -1 } })
     db_rejects { @run.update_columns(token_counts: [1].to_json) }
@@ -162,24 +173,26 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
 
   test 'TR-2.11 started_at is set when the run starts' do
     assert_nil @run.started_at
-    step('Manager', 'in_progress')
+    @run.advance!('in_progress')
     assert_in_delta Time.current.to_f, @run.reload.started_at.to_f, 10
     first = @run.started_at
-    step('Translator', 'rules_review')
-    step('Rules Checker', 'in_progress')
+    @run.advance!('rules_review')
+    @run.advance!('in_progress')
     assert_equal first, @run.reload.started_at, 'only the first start is recorded'
   end
 
   test 'TR-2.12 completed_at is set when the run is approved or rejected' do
     approved = run_row(status: 'judge_review')
     assert_nil approved.completed_at
-    step('Judge', 'approved', run: approved)
+    judge_rules!(approved)
+    refute outcome('approved', run: approved).first
     assert_in_delta Time.current.to_f, approved.reload.completed_at.to_f, 10
     rejected = run_row(status: 'judge_review')
-    step('Judge', 'rejected', run: rejected)
+    judge_rules!(rejected)
+    refute outcome('rejected', run: rejected).first
     refute_nil rejected.reload.completed_at
     escalated = run_row(status: 'in_progress')
-    step('Translator', 'escalated', run: escalated)
+    escalated.advance!('escalated')
     assert_nil escalated.reload.completed_at, 'an escalated run is not complete'
   end
 
@@ -211,15 +224,17 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
   end
 
   test 'TR-3.2 after Judge approval the Manager writes the final verse to lsv_literal_reconstruction' do
-    step('Manager', 'in_progress')
-    step('Translator', 'rules_review')
-    step('Rules Checker', 'judge_review')
+    @run.advance!('in_progress')
+    @run.advance!('rules_review')
+    @run.advance!('judge_review')
     before = mcp(@manager, 'write_final_verse', { translation_run_id: 'TR-001', verse_text: 'Too early.' })
     assert before.first, 'not before approval'
     assert_nil TextContent.unscoped.find(@verse.id).lsv_literal_reconstruction
-    assert step('Manager', 'approved').first, 'the Manager cannot approve'
+    assert outcome('approved').first, 'the Manager cannot approve before the Judge has ruled'
     assert_equal 'judge_review', @run.reload.status
-    refute step('Judge', 'approved').first
+    assert mcp(@bots['Judge'], 'update_translation_run', { translation_run_id: 'TR-001', status: 'approved' }).first, 'the Judge has no such tool'
+    judge_rules!
+    refute outcome('approved').first
     error, got = mcp(@manager, 'write_final_verse', { translation_run_id: 'TR-001', verse_text: 'In beginning God created' })
     refute error, got
     after = TextContent.unscoped.find(@verse.id)
@@ -265,17 +280,20 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
     id = @run.id
     stamp = @run.updated_at
     travel 1.minute do
-      assert_equal 'in_progress', step('Manager', 'in_progress').last['translation_run']['status']
+      assert_equal 'in_progress', @run.advance!('in_progress')[:status]
     end
     assert_equal 1, TranslationRun.count
     assert_equal [id, 'in_progress'], TranslationRun.sole.values_at(:id, :status)
     assert_operator TranslationRun.sole.updated_at, :>, stamp
-    step('Translator', 'rules_review')
-    assert_equal [1, 'rules_review'], [TranslationRun.count, TranslationRun.sole.status]
+    @run.advance!('rules_review')
+    @run.advance!('judge_review')
+    judge_rules!
+    assert_equal 'approved', outcome('approved').last['translation_run']['status']
+    assert_equal [id, 1, 'approved'], [TranslationRun.sole.id, TranslationRun.count, TranslationRun.sole.status]
   end
 
   test 'TR-4.3 a challenge is a new row that points at the disputed run via parent_run_id' do
-    step('Manager', 'in_progress')
+    @run.advance!('in_progress')
     original_status = @run.reload.status
     sign_in spec_admin
     post admin_translation_runs_path, params: { translation_run: { run_type: 'challenge', parent_run_id: @run.id, notes: 'Disputed' } }
@@ -287,14 +305,20 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
     assert_equal 'TR-001', get_run(challenge)['parent_run_id']
   end
 
-  test 'TR-5.1 bots read and update status and token fields via MCP' do
-    assert_equal %w[get_translation_run list_translation_runs update_translation_run], tool_names(@bots['Judge']).grep(/translation_run/).sort
+  test 'TR-5.1 bots only read runs via MCP; the Manager alone can set one field, the outcome (status approved or rejected)' do
+    # Jeff: Translation Runs are read-only for bots; the Manager may update the status once the run is complete.
+    @bots.each_value { |b| assert_equal %w[get_translation_run list_translation_runs], tool_names(b).grep(/translation_run/).sort }
+    assert_equal %w[get_translation_run list_translation_runs update_translation_run], tool_names(@manager).grep(/translation_run/).sort
     assert_equal 'queued', get_run['status']
-    got = mcp_data(@bots['Translator'], 'update_translation_run', { translation_run_id: 'TR-001', status: 'in_progress', input_tokens: 10, output_tokens: 2 })['translation_run']
-    assert_equal ['in_progress', 10], [got['status'], got['token_counts']['Translator']['input_tokens']]
-    assert_equal 'in_progress', get_run['status']
+    assert_equal %w[status translation_run_id], LsvMcp::Tools::UpdateTranslationRun.input_schema.to_h[:properties].keys.map(&:to_s).sort
+    assert_equal %w[approved rejected], LsvMcp::Tools::UpdateTranslationRun.input_schema.to_h.dig(:properties, :status, :enum).sort
+    # the status and tokens are the app's: nothing but the outcome moves over MCP
+    @run.advance!('in_progress')
     assert_equal ['TR-001'], mcp_data(@reader, 'list_translation_runs', { status: 'in_progress' })['translation_runs'].map { |r| r['translation_run_id'] }
-    assert_equal %w[input_tokens output_tokens status token_bot translation_run_id], LsvMcp::Tools::UpdateTranslationRun.input_schema.to_h[:properties].keys.map(&:to_s).sort
+    assert outcome('in_progress').first
+    assert outcome('escalated').first
+    assert outcome('approved').first, 'only from judge_review, after the Judge has ruled'
+    assert_equal ['in_progress', {}], @run.reload.values_at(:status, :token_counts)
   end
 
   test 'TR-5.2 bots can never delete runs or alter parent_run_id' do
@@ -303,8 +327,11 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
     %w[delete_translation_run destroy_translation_run remove_translation_run update_parent_run set_parent_run reparent_translation_run].each do |name|
       assert mcp(all, name, { translation_run_id: challenge.translation_run_id, parent_run_id: 'TR-999' }).first, name
     end
-    error, = mcp(@bots['Judge'], 'update_translation_run', { translation_run_id: challenge.translation_run_id, status: 'in_progress', parent_run_id: 'TR-001' })
+    challenge.update!(status: 'judge_review')
+    judge_rules!(challenge)
+    error, = outcome('approved', run: challenge, parent_run_id: 'TR-001')
     assert error, 'parent_run_id is not an input'
+    assert_equal 'judge_review', challenge.reload.status
     db_rejects { TranslationRun.where(id: challenge.id).update_all(parent_run_id: nil, run_type: 'original') }
     db_rejects { TranslationRun.where(id: challenge.id).update_all(parent_run_id: run_row.id) }
     db_rejects { TranslationRun.where(id: challenge.id).delete_all }
@@ -318,7 +345,8 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
     put admin_translation_run_path(approved), params: { translation_run: { status: 'in_progress', current_round: 2, assigned_bots: ['', 'Judge'], notes: 'Reopened by admin' } }
     approved.reload
     assert_equal ['in_progress', 2, ['Judge'], 'Reopened by admin'], [approved.status, approved.current_round, approved.assigned_bots, approved.notes]
-    assert step('Judge', 'in_progress', run: run_row(status: 'approved')).first, 'a bot cannot reopen a final run'
+    assert outcome('rejected', run: run_row(status: 'approved')).first, 'a bot cannot reopen a final run'
+    assert outcome('approved', run: run_row(status: 'rejected')).first
     sign_out spec_admin
     sign_in spec_member
     put admin_translation_run_path(approved), params: { translation_run: { status: 'queued' } }
@@ -341,8 +369,10 @@ class TranslationRunsSpecTest < ActionDispatch::IntegrationTest
     no_cache_headers!
     mcp_data(@reader, 'list_translation_runs')
     no_cache_headers!
-    mcp(@bots['Judge'], 'update_translation_run', { translation_run_id: 'TR-001', input_tokens: 1 })
+    @run.update!(status: 'judge_review')
+    judge_rules!
+    refute outcome('approved').first
     no_cache_headers!
-    assert_equal 1, TranslationRun.sole.token_counts['Judge']['calls']
+    assert_equal 'approved', TranslationRun.sole.status
   end
 end

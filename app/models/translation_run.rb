@@ -1,8 +1,9 @@
-# One piece of translation work on one verse (a Text Contents row). Created and edited by
-# admins on the dashboard (admin overrides); bots read it and update only its status and
-# token counts through MCP (LsvMcp::Tools::UpdateTranslationRun). Bots never create or delete
-# runs and never change parent_run_id. NO verse text is stored here; the Manager writes the
-# approved verse to Text Contents.lsv_literal_reconstruction (LsvMcp::Tools::WriteFinalVerse).
+# One piece of translation work on one verse (a Text Contents row). Created and moved through its
+# statuses and rounds by the app (#advance!) or by admins on the dashboard. Over MCP bots only READ runs; the one
+# exception is the Manager, who records the outcome (status approved or rejected) once the Judge has
+# ruled (#record_outcome!, LsvMcp::Tools::UpdateTranslationRun). Bots never create or delete runs,
+# never change parent_run_id, rounds, tokens or notes. NO verse text is stored here; the Manager writes
+# the approved verse to Text Contents.lsv_literal_reconstruction (LsvMcp::Tools::WriteFinalVerse).
 #
 # The same row is updated on status changes. A challenge to a run is a NEW row whose
 # parent_run_id points at the disputed run. translation_run_id (TR-001) never changes.
@@ -15,16 +16,17 @@ class TranslationRun < ApplicationRecord
   ID_FORMAT = /\ATR-\d{3,}\z/
   IMMUTABLE = %w[translation_run_id run_type parent_run_id corpus text_content_id source_id].freeze
 
-  # Moves a bot may make (admins can override to any status on the dashboard). Approved,
-  # rejected and escalated runs are final for bots.
-  BOT_TRANSITIONS = {
+  # The moves the app makes (#advance!); admins can override to any status on the dashboard. Approved and
+  # rejected are final for the app too: an admin must change them. No MCP tool reaches this table.
+  TRANSITIONS = {
     'queued' => %w[in_progress escalated],
     'in_progress' => %w[rules_review escalated],
     'rules_review' => %w[judge_review in_progress escalated],
     'judge_review' => %w[approved rejected in_progress escalated]
   }.freeze
-  JUDGE_ONLY = %w[approved rejected].freeze
-  FINAL = %w[approved rejected].freeze
+  # The outcomes the Manager may record over MCP (#record_outcome!). They are final.
+  OUTCOMES = %w[approved rejected].freeze
+  FINAL = OUTCOMES
   # Statuses in which the bots' work (Decision Trail entries) is recorded.
   WORKING = %w[in_progress rules_review judge_review].freeze
 
@@ -73,31 +75,24 @@ class TranslationRun < ApplicationRecord
   end
 
   # A reference to the verse WITHOUT its text, e.g. "GEN 1:1 (MT_WLC)".
-  # Who may read this run's Decision Trail: a bot only if the run is assigned to it. The Manager (routes and
-  # reports) reads every run, and so does a connection with no bot identity (Jeff / admin tokens).
-  def trail_readable_by?(bot_name)
-    bot_name.blank? || bot_name == 'Manager' || Array(assigned_bots).include?(bot_name)
-  end
-
   def verse_reference
     "#{text_content.book.code} #{text_content.unit_group}:#{text_content.unit} (#{source.code})"
   end
 
-  # --- what bots may do (via MCP) -----------------------------------------------------
+  # --- what the app does (never reachable over MCP) -----------------------------------
 
-  # Moves the run to a new status as a bot. Increments the round when the work goes back to
-  # in_progress, and escalates instead if that would pass the round limit. Returns
-  # { status:, current_round:, auto_escalated: }.
-  def advance_by_bot!(new_status, bot_name:)
+  # Moves the run to its next status. Increments the round when the work goes back to in_progress, and
+  # escalates instead if that would pass the round limit. Stamps started_at / completed_at.
+  # Returns { status:, current_round:, auto_escalated: }.
+  def advance!(new_status)
     with_lock do
       raise TransitionError, "Unknown status #{new_status.inspect}. Use one of: #{STATUSES.join(', ')}." unless STATUSES.include?(new_status)
 
-      allowed = BOT_TRANSITIONS.fetch(status, [])
+      allowed = TRANSITIONS.fetch(status, [])
       unless allowed.include?(new_status)
         raise TransitionError, "A run that is #{status} cannot go to #{new_status}." \
-                               "#{allowed.empty? ? ' It is final for bots; an admin must change it.' : " Allowed: #{allowed.join(', ')}."}"
+                               "#{allowed.empty? ? ' It is final; an admin must change it.' : " Allowed: #{allowed.join(', ')}."}"
       end
-      raise TransitionError, 'Only the Judge can approve or reject a run.' if JUDGE_ONLY.include?(new_status) && bot_name != 'Judge'
 
       attrs = {}
       auto_escalated = false
@@ -117,7 +112,33 @@ class TranslationRun < ApplicationRecord
     end
   end
 
-  # Adds a bot's token usage to the per-bot counts.
+  # --- what the Manager may do (via MCP) ----------------------------------------------
+
+  # Records the outcome of a run as the Manager: approved or rejected. Only allowed once the Judge has ruled,
+  # i.e. the run is in judge_review and the Decision Trail holds the Judge's ruling for the run's current
+  # round. Everything else about a run (its other statuses, rounds, tokens) is the app's or an admin's.
+  # Asking for the outcome the run already has returns it unchanged, so a retry is harmless.
+  # Returns { status:, already_recorded: }.
+  def record_outcome!(outcome)
+    with_lock do
+      raise TransitionError, "Unknown outcome #{outcome.inspect}. Use one of: #{OUTCOMES.join(', ')}." unless OUTCOMES.include?(outcome)
+      return { status: status, already_recorded: true } if status == outcome
+
+      unless status == 'judge_review'
+        raise TransitionError, "A run that is #{status} cannot be #{outcome}: an outcome can only be recorded while the run is " \
+                               "judge_review.#{FINAL.include?(status) ? ' It is final for bots; an admin must change it.' : ''}"
+      end
+      unless DecisionTrail.uncached { decision_trails.where(bot_name: 'Judge', output_type: 'ruling', round_number: current_round).exists? }
+        raise TransitionError, "The Judge has not recorded a ruling for round #{current_round} of #{translation_run_id} in the " \
+                               'Decision Trail yet, so no outcome can be recorded.'
+      end
+
+      advance!(outcome)
+      { status: status, already_recorded: false }
+    end
+  end
+
+  # Adds a bot's token usage to the per-bot counts. For the app layer: no MCP tool calls this.
   def add_tokens!(bot, input_tokens:, output_tokens:)
     raise TransitionError, "Unknown bot #{bot.inspect}." unless BOT_NAMES.include?(bot)
 

@@ -120,44 +120,59 @@ class TranslationRunTest < ActiveSupport::TestCase
     assert run.valid?
   end
 
-  test 'bot transitions follow the allowed table and Judge-only verdicts' do
+  test 'the app moves a run along the allowed table and stamps started_at and completed_at' do
     run = make_run
-    assert_raises(TranslationRun::TransitionError) { run.advance_by_bot!('approved', bot_name: 'Judge') }
-    assert_raises(TranslationRun::TransitionError) { run.advance_by_bot!('queued', bot_name: 'Manager') }
-    assert_raises(TranslationRun::TransitionError) { run.advance_by_bot!('open', bot_name: 'Manager') }
-    run.advance_by_bot!('in_progress', bot_name: 'Manager')
+    assert_raises(TranslationRun::TransitionError) { run.advance!('approved') }
+    assert_raises(TranslationRun::TransitionError) { run.advance!('queued') }
+    assert_raises(TranslationRun::TransitionError) { run.advance!('open') }
+    run.advance!('in_progress')
     assert run.started_at.present?
     started = run.started_at
-    run.advance_by_bot!('rules_review', bot_name: 'Translator')
-    run.advance_by_bot!('judge_review', bot_name: 'Rules Checker')
-    assert_raises(TranslationRun::TransitionError) { run.advance_by_bot!('approved', bot_name: 'Translator') }
-    assert_raises(TranslationRun::TransitionError) { run.advance_by_bot!('rejected', bot_name: 'Manager') }
+    run.advance!('rules_review')
+    run.advance!('judge_review')
     assert_equal 'judge_review', run.reload.status
-    res = run.advance_by_bot!('approved', bot_name: 'Judge')
+    res = run.advance!('approved')
     assert_equal ['approved', 1, false], [res[:status], res[:current_round], res[:auto_escalated]]
     assert run.completed_at.present?
     assert_equal started, run.started_at
     %w[in_progress rules_review judge_review queued escalated rejected].each do |to|
-      assert_raises(TranslationRun::TransitionError, to) { run.advance_by_bot!(to, bot_name: 'Judge') }
+      assert_raises(TranslationRun::TransitionError, to) { run.advance!(to) }
     end
   end
 
   test 'going back starts round 2; a third round escalates to Jeff automatically' do
     run = make_run
-    run.advance_by_bot!('in_progress', bot_name: 'Manager')
-    run.advance_by_bot!('rules_review', bot_name: 'Translator')
-    res = run.advance_by_bot!('in_progress', bot_name: 'Rules Checker')
+    run.advance!('in_progress')
+    run.advance!('rules_review')
+    res = run.advance!('in_progress')
     assert_equal ['in_progress', 2, false], [res[:status], res[:current_round], res[:auto_escalated]]
-    run.advance_by_bot!('rules_review', bot_name: 'Translator')
-    run.advance_by_bot!('judge_review', bot_name: 'Rules Checker')
-    res = run.advance_by_bot!('in_progress', bot_name: 'Judge')
+    run.advance!('rules_review')
+    run.advance!('judge_review')
+    res = run.advance!('in_progress')
     assert_equal ['escalated', 2, true], [res[:status], res[:current_round], res[:auto_escalated]]
     assert_nil run.completed_at
-    assert_raises(TranslationRun::TransitionError) { run.advance_by_bot!('in_progress', bot_name: 'Manager') }
-    # a bot may also escalate by hand from any working status
+    assert_raises(TranslationRun::TransitionError) { run.advance!('in_progress') }
+    # a run may also be escalated by hand from any working status
     other = make_run(text_content: make_verse(verse: '2'))
-    other.advance_by_bot!('escalated', bot_name: 'Translator')
+    other.advance!('escalated')
     assert_equal 'escalated', other.reload.status
+  end
+
+  test 'record_outcome! needs judge_review and the Judge ruling of the current round, and is final and idempotent' do
+    run = make_run
+    ruling = ->(round) { DecisionTrail.create!(translation_run: run, bot_name: 'Judge', round_number: round, output_type: 'ruling', output_text: 'r') }
+    assert_raises(TranslationRun::TransitionError, 'a queued run has no outcome') { run.record_outcome!('approved') }
+    run.update!(status: 'judge_review')
+    err = assert_raises(TranslationRun::TransitionError) { run.record_outcome!('approved') }
+    assert_match(/has not recorded a ruling/, err.message)
+    assert_raises(TranslationRun::TransitionError) { run.record_outcome!('escalated') }
+    assert_raises(TranslationRun::TransitionError) { run.record_outcome!('in_progress') }
+    ruling.call(1)
+    assert_equal({ status: 'approved', already_recorded: false }, run.record_outcome!('approved'))
+    assert run.reload.completed_at.present?
+    assert_equal({ status: 'approved', already_recorded: true }, run.record_outcome!('approved'))
+    assert_raises(TranslationRun::TransitionError) { run.record_outcome!('rejected') }
+    assert_equal 'approved', run.reload.status
   end
 
   test 'token counts are added per bot' do

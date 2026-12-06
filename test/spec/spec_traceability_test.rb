@@ -7,7 +7,7 @@ class SpecTraceabilityTest < ActiveSupport::TestCase
 
   CHECKLIST = Rails.root.join('docs/spec_checklist.md')
   STATUSES = ['✅', '⚠️', '🔀'].freeze
-  PREFIXES = { 'BB' => 23, 'CS' => 20, 'RU' => 20, 'WR' => 23, 'DT' => 28, 'TR' => 29 }.freeze # one per spec line, see the doc
+  PREFIXES = { 'BB' => 23, 'CS' => 20, 'RU' => 20, 'WR' => 23, 'DT' => 28, 'TR' => 29, 'BA' => 11 }.freeze # one per spec line, see the doc
 
   def rows
     @rows ||= File.readlines(CHECKLIST, chomp: true).filter_map do |line|
@@ -54,7 +54,8 @@ class SpecTraceabilityTest < ActiveSupport::TestCase
 
   test 'the Corpus Sources and Rules rows keep the documented deviations visible' do
     deviation = rows.select { |r| r[:status] == '🔀' }.map { |r| r[:id] }
-    assert_equal ['RU-3.3'], deviation
+    assert_equal ['RU-3.3', 'TR-5.1'], deviation
     assert_match(/Greek OT\/LXX/, rows.find { |r| r[:id] == 'RU-3.3' }[:note])
+    assert_match(/Jeff.*read-only/, rows.find { |r| r[:id] == 'TR-5.1' }[:note])
   end
 end

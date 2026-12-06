@@ -4,8 +4,8 @@ module LsvMcp
       requires_scope 'decision_trail'
       tool_name 'list_decisions'
       description 'List the Decision Trail of one Translation Run, ordered by round then bot (Lexicon, Book Owner, ' \
-                  'Translator, Rules Checker, Judge). Other bots\' outputs in the same run are readable here, but only for runs ' \
-                  'assigned to you (the Manager reads all runs). ' \
+                  'Translator, Rules Checker, Judge). Every bot\'s output, for every run, is readable here: the bots work together from the ' \
+                  'same trail. ' \
                   'Optionally filter by bot_name, round_number or output_type. Outputs are returned in full; use ' \
                   'limit/offset to page. Read-only.'
       input_schema(
@@ -24,7 +24,6 @@ module LsvMcp
       def run(translation_run_id:, bot_name: nil, round_number: nil, output_type: nil, limit: nil, offset: nil)
         translation_run = TranslationRun.find_by(translation_run_id: translation_run_id.to_s.strip.upcase) ||
                           raise(Error, "Unknown translation run #{translation_run_id.inspect}.")
-        GetDecision.ensure_readable!(translation_run, connection)
         scope = translation_run.decision_trails
         scope = scope.where(bot_name: bot_name) if bot_name
         scope = scope.where(round_number: round_number) if round_number

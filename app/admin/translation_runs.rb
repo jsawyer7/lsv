@@ -111,7 +111,7 @@ ActiveAdmin.register TranslationRun do
       f.inputs "Run #{f.object.translation_run_id} (admin override)" do
         li { "<label class='label'>Verse</label><p>#{ERB::Util.h(f.object.verse_reference)} · #{ERB::Util.h(f.object.corpus)} · #{ERB::Util.h(f.object.run_type)}#{f.object.parent_run ? " of #{ERB::Util.h(f.object.parent_run.translation_run_id)}" : ''}</p>".html_safe }
         f.input :status, as: :select, collection: TranslationRun::STATUSES, include_blank: false,
-                         hint: "Admins can set any status; bots follow the allowed transitions."
+                         hint: "Admins can set any status. Over MCP only the Manager can set approved or rejected (once the Judge has ruled); the app and admins move runs through every other status."
         f.input :current_round, as: :select, collection: (1..TranslationRun::MAX_ROUNDS).to_a, include_blank: false,
                                 hint: "Maximum #{TranslationRun::MAX_ROUNDS}; a third round escalates to Jeff."
         f.input :started_at, as: :string, input_html: { placeholder: "YYYY-MM-DD HH:MM" }

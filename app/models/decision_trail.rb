@@ -4,7 +4,8 @@
 # stored here; verses stay in text_contents.
 #
 # Bots write their own rows through the MCP tool record_decision (LsvMcp::Tools::RecordDecision);
-# the bot_name is taken from the bot's connection, never from the bot's input.
+# bot_name (the role) and recorded_by (the connection's name, e.g. "RL - Rules Bot Team #2") are taken from the
+# bot's connection, never from the bot's input.
 class DecisionTrail < ApplicationRecord
   BOTS = ['Lexicon', 'Book Owner', 'Translator', 'Rules Checker', 'Judge'].freeze
   OUTPUT_TYPES = %w[word_file context_note draft review ruling escalation].freeze
@@ -23,6 +24,7 @@ class DecisionTrail < ApplicationRecord
   validates :round_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :output_text, presence: true, length: { maximum: MAX_OUTPUT_CHARS }
   validates :client_request_id, length: { maximum: 100 }, allow_nil: true
+  validates :recorded_by, length: { maximum: 100 }, allow_nil: true
   validates :client_request_id, uniqueness: { scope: %i[translation_run_id bot_name round_number] }, allow_nil: true
   validate :round_is_within_the_run
   validate :rule_ids_are_real
@@ -44,7 +46,7 @@ class DecisionTrail < ApplicationRecord
   end
 
   def self.ransackable_attributes(_auth_object = nil)
-    %w[decision_id translation_run_id bot_name round_number output_type confidence created_at output_text client_request_id]
+    %w[decision_id translation_run_id bot_name round_number output_type confidence created_at output_text client_request_id recorded_by]
   end
 
   def self.ransackable_associations(_auth_object = nil)

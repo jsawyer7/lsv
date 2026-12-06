@@ -1,0 +1,2 @@
+class BotGroupPolicy < AdminPolicy
+end

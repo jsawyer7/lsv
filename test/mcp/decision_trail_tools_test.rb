@@ -35,6 +35,7 @@ class DecisionTrailToolsTest < ActiveSupport::TestCase
                  row.values_at(:bot_name, :round_number, :output_type, :output_text, :rule_ids_cited, :confidence, :translation_run_id)
     assert_equal @run.translation_run_id, saved['translation_run_id']
     assert_equal 'Judge', saved['bot_name']
+    assert_equal 'Judge', saved['recorded_by'], 'the connection name is recorded next to the role'
   end
 
   test 'a bot can never write as another bot: the bot name is not an input' do
@@ -54,11 +55,11 @@ class DecisionTrailToolsTest < ActiveSupport::TestCase
     assert response.error?
     assert_match(/not allowed/, text)
     assert_equal 0, DecisionTrail.count
-    # a connection that lost its bot name (e.g. edited in the database) is refused too
+    # a connection that lost its role (e.g. edited in the database) is refused too
     @judge.update_column(:bot_name, nil)
     response, text = record(@judge)
     assert response.error?
-    assert_match(/not assigned to a bot/, text)
+    assert_match(/no role/, text)
     assert_equal 0, DecisionTrail.count
   end
 
@@ -260,5 +261,52 @@ class DecisionTrailToolsTest < ActiveSupport::TestCase
     assert record(@judge, output_text: '   ').first.error?
     saved = JSON.parse(record(@judge).last)['decision']
     assert_equal 'DT-001', saved['decision_id']
+  end
+
+  # ---- teams: several bots share a role ---------------------------------------------------------
+
+  # A team member: a free-text name and a role (the role normally comes from its group).
+  def team_bot(label, role, scopes)
+    GrokBotConnection.create!(name: label, bot_name: role, scopes: scopes)
+  end
+
+  test 'recorded_by is the connection name, set by the server, and shown by get_decision and list_decisions' do
+    one = team_bot('RL - Rules Bot Team #1', 'Rules Checker', %w[decision_trail decision_trail_write])
+    two = team_bot('RL - Rules Bot Team #2', 'Rules Checker', %w[decision_trail decision_trail_write])
+    a = JSON.parse(record(one, output_type: 'review', output_text: 'One.').last)['decision']
+    b = JSON.parse(record(two, output_type: 'review', output_text: 'Two.').last)['decision']
+    assert_equal [['Rules Checker', 'RL - Rules Bot Team #1'], ['Rules Checker', 'RL - Rules Bot Team #2']],
+                 [a, b].map { |d| d.values_at('bot_name', 'recorded_by') }
+    got = JSON.parse(call(LsvMcp::Tools::GetDecision, @reader, decision_id: a['decision_id']).last)['decision']
+    assert_equal 'RL - Rules Bot Team #1', got['recorded_by']
+    listed = JSON.parse(call(LsvMcp::Tools::ListDecisions, @reader, translation_run_id: @run.translation_run_id).last)['decisions']
+    assert_equal ['RL - Rules Bot Team #1', 'RL - Rules Bot Team #2'], listed.map { |d| d['recorded_by'] }
+    refute_includes LsvMcp::Tools::RecordDecision.input_schema.to_h[:properties].keys.map(&:to_s), 'recorded_by'
+    assert_raises(ArgumentError) { LsvMcp::Tools::RecordDecision.new.run(translation_run_id: 'x', round_number: 1, output_type: 'draft', output_text: 'x', recorded_by: 'Somebody') }
+  end
+
+  test 'teammates share the role\'s client_request_id space: the same id for different output is a clear error, a unique id never clashes' do
+    one = team_bot('TR - Team #1', 'Translator', %w[decision_trail_write])
+    two = team_bot('TR - Team #2', 'Translator', %w[decision_trail_write])
+    first = JSON.parse(record(one, output_type: 'draft', output_text: 'Draft.', client_request_id: 'same-id').last)['decision']
+    clash, text = record(two, output_type: 'draft', output_text: 'A different draft.', client_request_id: 'same-id')
+    assert clash.error?
+    assert_match(/already used for a different output/, text)
+    assert_equal 1, DecisionTrail.count
+    assert_equal 'TR - Team #1', DecisionTrail.sole.recorded_by, 'nothing from the second bot was written'
+    ok, = record(two, output_type: 'draft', output_text: 'A different draft.', client_request_id: SecureRandom.uuid)
+    refute ok.error?
+    assert_equal [first['decision_id'], 2], [DecisionTrail.order(:id).first.decision_id, DecisionTrail.count]
+  end
+
+  test 'recorded_by is bounded and never blank in the database' do
+    row = DecisionTrail.create!(translation_run: @run, bot_name: 'Judge', round_number: 1, output_type: 'ruling', output_text: 'x', recorded_by: 'x' * 100)
+    assert_equal 100, row.recorded_by.length
+    refute DecisionTrail.new(translation_run: @run, bot_name: 'Judge', round_number: 1, output_type: 'ruling', output_text: 'x', recorded_by: 'x' * 101).valid?
+    assert_nil DecisionTrail.create!(translation_run: @run, bot_name: 'Judge', round_number: 1, output_type: 'ruling', output_text: 'old row').recorded_by
+    assert_db_rejects do
+      DecisionTrail.connection.execute("INSERT INTO decision_trails (decision_id, translation_run_id, bot_name, round_number, output_type, output_text, rule_ids_cited, recorded_by) " \
+                                       "VALUES ('DT-900', #{@run.id}, 'Judge', 1, 'ruling', 'x', '{}', '   ')")
+    end
   end
 end

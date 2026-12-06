@@ -31,7 +31,7 @@ module LsvMcp
       end
 
       def run(translation_run_id:, verse_text:)
-        raise Error, 'Only the Manager can write the final verse.' unless connection.bot_name == 'Manager'
+        raise Error, 'Only the Manager can write the final verse.' unless connection.acting_as == 'Manager'
 
         text = verse_text.to_s.strip
         raise Error, 'verse_text cannot be blank.' if text.empty?

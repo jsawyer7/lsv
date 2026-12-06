@@ -1,9 +1,9 @@
 module LsvMcp
   module Tools
-    # The ONLY tool that writes. It appends one row to the Decision Trail as the bot
-    # this connection is assigned to. The bot name is never an input, so a bot cannot
-    # write as another bot; there is no tool to edit or delete a row (the table is
-    # append-only, enforced by the model and by a database trigger).
+    # Appends one row to the Decision Trail as the role this connection has (its bot group's, or its own).
+    # The role is never an input, so a bot cannot write as another bot; recorded_by is the connection's name
+    # (which bot of a team wrote it). There is no tool to edit or delete a row (the table is append-only,
+    # enforced by the model and by a database trigger).
     class RecordDecision < LsvMcp::Tool
       requires_scope 'decision_trail_write'
       writes_data!
@@ -12,8 +12,9 @@ module LsvMcp
       description 'Append YOUR output for one round of a Translation Run to the Decision Trail (append-only: it can never ' \
                   'be edited or deleted, so get it right). The entry is recorded under your own bot name. Do not paste ' \
                   'verse text; refer to verses by book, chapter and verse. Cite only rule IDs that exist (R-HEB-014, WR-001). ' \
-                  'Send a client_request_id (any unique string you make up per write) and REUSE it if you retry: a retry ' \
-                  'returns the row you already wrote instead of creating a duplicate. Output over ' \
+                  'Send a client_request_id (a unique string you make up per write, e.g. a UUID: other bots with your role share ' \
+                  'your id space) and REUSE it if you retry: a retry returns the row you already wrote instead of creating a ' \
+                  'duplicate. Output over ' \
                   "#{DecisionTrail::MAX_OUTPUT_CHARS} characters is rejected, never truncated. Returns the decision_id."
       input_schema(
         properties: {
@@ -40,8 +41,8 @@ module LsvMcp
       end
 
       def run(translation_run_id:, round_number:, output_type:, output_text:, rule_ids_cited: [], confidence: nil, client_request_id: nil)
-        bot = connection.bot_name.presence ||
-              raise(Error, 'This connection is not assigned to a bot, so it cannot record decisions. Ask an LSV admin to set its bot name.')
+        bot = connection.acting_as ||
+              raise(Error, 'This connection has no role, so it cannot record decisions. Ask an LSV admin to put it in a bot group or set its role.')
         translation_run = TranslationRun.find_by(translation_run_id: translation_run_id.to_s.strip.upcase) ||
                           raise(Error, "Unknown translation run #{translation_run_id.inspect}.")
         if output_text.to_s.length > DecisionTrail::MAX_OUTPUT_CHARS
@@ -49,8 +50,8 @@ module LsvMcp
                        'Nothing was recorded. Outputs are never truncated, so shorten it and send it again.'
         end
 
-        entry = DecisionTrail.new(translation_run: translation_run, bot_name: bot, round_number: round_number,
-                                  output_type: output_type, output_text: output_text,
+        entry = DecisionTrail.new(translation_run: translation_run, bot_name: bot, recorded_by: connection.name,
+                                  round_number: round_number, output_type: output_type, output_text: output_text,
                                   rule_ids_cited: rule_ids_cited, confidence: confidence, client_request_id: client_request_id)
         entry.send(:normalize)
 

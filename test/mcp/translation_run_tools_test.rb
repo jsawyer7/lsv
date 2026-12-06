@@ -10,10 +10,11 @@ class TranslationRunToolsTest < ActiveSupport::TestCase
     @verse = make_verse(content: VERSE)
     @run = make_run(text_content: @verse)
     @reader = GrokBotConnection.create!(name: 'Reader', scopes: %w[translation_runs])
+    # Only the Manager may hold a write scope on runs (status outcome) or the final verse.
     @manager = bot('Manager', %w[translation_runs translation_runs_write verse_write])
-    @translator = bot('Translator', %w[translation_runs translation_runs_write])
-    @judge = bot('Judge', %w[translation_runs translation_runs_write])
-    @checker = bot('Rules Checker', %w[translation_runs translation_runs_write])
+    @translator = bot('Translator', %w[translation_runs decision_trail_write])
+    @judge = bot('Judge', %w[translation_runs decision_trail_write])
+    @checker = bot('Rules Checker', %w[translation_runs decision_trail_write])
   end
 
   def bot(name, scopes)
@@ -77,106 +78,159 @@ class TranslationRunToolsTest < ActiveSupport::TestCase
     other = GrokBotConnection.create!(name: 'S', scopes: %w[scripture])
     assert call(LsvMcp::Tools::GetTranslationRun, other, translation_run_id: 'TR-001').first.error?
     assert call(LsvMcp::Tools::ListTranslationRuns, other).first.error?
-    writer_only = bot('Translator', %w[translation_runs_write])
+    writer_only = bot('Manager', %w[translation_runs_write])
     assert call(LsvMcp::Tools::GetTranslationRun, writer_only, translation_run_id: 'TR-001').first.error?
   end
 
-  # ---- update_translation_run ----------------------------------------------------------
+  # ---- update_translation_run: the one field a bot may change ---------------------------
 
-  test 'a bot moves a run through its statuses on the same row' do
-    assert_equal 'in_progress', data(update(@manager, status: 'in_progress'))['translation_run']['status']
-    update(@translator, status: 'rules_review')
-    update(@checker, status: 'judge_review')
-    got = data(update(@judge, status: 'approved'))
+  # The Judge's ruling for a round, as it would be in the Decision Trail.
+  def judge_rules!(run = @run, round: run.current_round)
+    DecisionTrail.create!(translation_run: run, bot_name: 'Judge', round_number: round, output_type: 'ruling', output_text: 'Ruling.')
+  end
+
+  def in_judge_review!(run = @run, round: 1)
+    run.update!(status: 'judge_review', current_round: round, started_at: Time.utc(2026, 11, 25, 9))
+  end
+
+  test 'the Manager records the outcome of a run the Judge has ruled on; the same row changes' do
+    in_judge_review!
+    judge_rules!
+    got = data(update(@manager, status: 'approved'))
     assert_equal ['approved', 1], got['translation_run'].values_at('status', 'current_round')
+    assert_equal false, got['already_recorded']
     assert got['translation_run']['completed_at'].present?
-    assert got['translation_run']['started_at'].present?
+    assert_equal '2026-11-25T09:00:00Z', got['translation_run']['started_at']
     assert_equal 1, TranslationRun.count
+    assert_equal 'approved', @run.reload.status
+
+    other = make_run(text_content: make_verse(verse: '2', content: 'two'))
+    in_judge_review!(other)
+    judge_rules!(other)
+    assert_equal 'rejected', data(update(@manager, status: 'rejected', translation_run_id: other.translation_run_id))['translation_run']['status']
+    assert other.reload.completed_at.present?
+  end
+
+  test 'nothing is recorded until the Judge has ruled in the CURRENT round' do
+    in_judge_review!
+    r, text = update(@manager, status: 'approved')
+    assert r.error?
+    assert_match(/Judge has not recorded a ruling for round 1/, text)
+    # only a Judge ruling counts: not another bot's ruling, not a Judge draft/review, not another round
+    DecisionTrail.create!(translation_run: @run, bot_name: 'Translator', round_number: 1, output_type: 'ruling', output_text: 'x')
+    DecisionTrail.create!(translation_run: @run, bot_name: 'Judge', round_number: 1, output_type: 'review', output_text: 'x')
+    assert update(@manager, status: 'approved').first.error?
+    @run.update!(current_round: 2)
+    judge_rules!(@run, round: 1)
+    r, text = update(@manager, status: 'approved')
+    assert r.error?
+    assert_match(/round 2/, text)
+    assert_equal ['judge_review', nil], [@run.reload.status, @run.completed_at]
+    judge_rules!(@run, round: 2)
+    assert_equal 'approved', data(update(@manager, status: 'approved'))['translation_run']['status']
+  end
+
+  test 'only a run in judge_review can be given an outcome; every other status is refused and unchanged' do
+    %w[queued in_progress rules_review escalated].each do |status|
+      @run.update!(status: status)
+      judge_rules! unless @run.decision_trails.exists?(round_number: 1)
+      r, text = update(@manager, status: 'approved')
+      assert r.error?, status
+      assert_match(/judge_review/, text)
+      assert_equal status, @run.reload.status
+      assert_nil @run.completed_at
+    end
+  end
+
+  test 'an outcome is final for bots; repeating the same one is a harmless retry, a different one is refused' do
+    in_judge_review!
+    judge_rules!
+    data(update(@manager, status: 'approved'))
+    completed = @run.reload.completed_at
+    again = data(update(@manager, status: 'approved'))
+    assert_equal true, again['already_recorded']
+    assert_equal completed, @run.reload.completed_at, 'a retry must not touch the run'
+    r, text = update(@manager, status: 'rejected')
+    assert r.error?
+    assert_match(/final for bots/, text)
     assert_equal 'approved', @run.reload.status
   end
 
-  test 'illegal moves, unknown statuses and non-Judge verdicts are refused and change nothing' do
-    r, text = update(@manager, status: 'approved')
-    assert r.error?
-    assert_match(/cannot go to approved/, text)
-    assert update(@manager, status: 'queued').first.error?
-    assert update(@manager, status: 'open').first.error?
-    update(@manager, status: 'in_progress')
-    update(@translator, status: 'rules_review')
-    update(@checker, status: 'judge_review')
-    r, text = update(@translator, status: 'approved')
-    assert r.error?
-    assert_match(/Only the Judge/, text)
-    assert update(@manager, status: 'rejected').first.error?
-    assert_equal 'judge_review', @run.reload.status
-    update(@judge, status: 'rejected')
-    r, text = update(@judge, status: 'in_progress')
-    assert r.error?
-    assert_match(/final for bots/, text)
-    assert_equal 'rejected', @run.reload.status
+  test 'only approved or rejected exist as outcomes: no other status can be set over MCP' do
+    in_judge_review!
+    judge_rules!
+    %w[queued in_progress rules_review judge_review escalated open].each do |status|
+      r, text = update(@manager, status: status)
+      assert r.error?, status
+      assert_match(/Unknown outcome/, text)
+    end
+    assert_equal ['judge_review', 1], @run.reload.values_at(:status, :current_round)
+    assert_equal %w[approved rejected], LsvMcp::Tools::UpdateTranslationRun.input_schema.to_h.dig(:properties, :status, :enum).sort
   end
 
-  test 'a second round starts when work goes back; the third escalates to Jeff automatically' do
-    update(@manager, status: 'in_progress')
-    update(@translator, status: 'rules_review')
-    back = data(update(@checker, status: 'in_progress'))
-    assert_equal ['in_progress', 2], back['translation_run'].values_at('status', 'current_round')
-    refute back['auto_escalated']
-    update(@translator, status: 'rules_review')
-    update(@checker, status: 'judge_review')
-    esc = data(update(@judge, status: 'in_progress'))
-    assert_equal ['escalated', 2, true], [esc['translation_run']['status'], esc['translation_run']['current_round'], esc['auto_escalated']]
-    assert_match(/escalated to Jeff/, esc['message'])
-    assert update(@manager, status: 'in_progress').first.error?
-    assert_equal ['escalated', 2], @run.reload.values_at(:status, :current_round)
-  end
-
-  test 'a bot cannot set the round directly or touch anything but status and tokens' do
+  test 'a bot can change nothing on a run but its status: no round, tokens, notes, parent, assignment' do
     props = LsvMcp::Tools::UpdateTranslationRun.input_schema.to_h[:properties].keys.map(&:to_s).sort
-    assert_equal %w[input_tokens output_tokens status token_bot translation_run_id], props
-    %w[parent_run_id current_round run_type corpus text_content_id source_id notes assigned_bots translation_run_id_new started_at completed_at].each do |forbidden|
+    assert_equal %w[status translation_run_id], props
+    %w[parent_run_id current_round run_type corpus text_content_id source_id notes assigned_bots started_at completed_at
+       input_tokens output_tokens token_bot token_counts].each do |forbidden|
       refute_includes props, forbidden
     end
-    assert_raises(ArgumentError) { LsvMcp::Tools::UpdateTranslationRun.new.run(translation_run_id: 'TR-001', status: 'in_progress', parent_run_id: 5) }
+    assert_equal false, LsvMcp::Tools::UpdateTranslationRun.input_schema.to_h[:additionalProperties]
+    %i[parent_run_id current_round input_tokens token_bot notes].each do |extra|
+      assert_raises(ArgumentError) { LsvMcp::Tools::UpdateTranslationRun.new.run(translation_run_id: 'TR-001', status: 'approved', extra => 5) }
+    end
+    # and the record_outcome! write touches only status and completed_at
+    in_judge_review!
+    judge_rules!
+    @run.update!(notes: 'keep', assigned_bots: %w[Judge])
+    before = @run.reload.attributes.except('status', 'completed_at', 'updated_at')
+    update(@manager, status: 'approved')
+    assert_equal before, @run.reload.attributes.except('status', 'completed_at', 'updated_at')
   end
 
-  test 'tokens are added to the reporting bot; only the Manager can report for another bot' do
-    data(update(@judge, input_tokens: 100, output_tokens: 20))
-    data(update(@judge, input_tokens: 5))
-    r, text = update(@judge, input_tokens: 1, token_bot: 'Translator')
+  test 'only the Manager can record an outcome; any other role is refused even if it somehow holds the scope' do
+    in_judge_review!
+    judge_rules!
+    # the model refuses the combination up front ...
+    judge = GrokBotConnection.new(name: 'J', bot_name: 'Judge', scopes: %w[translation_runs_write])
+    refute judge.valid?
+    assert_match(/must be Manager/, judge.errors.full_messages.to_sentence)
+    # ... and the tool still refuses it if the row was forced in
+    judge.save!(validate: false)
+    r, text = update(judge, status: 'approved')
     assert r.error?
     assert_match(/Only the Manager/, text)
-    data(update(@manager, input_tokens: 40, output_tokens: 8, token_bot: 'Translator'))
-    assert_equal({ 'Judge' => { 'input_tokens' => 105, 'output_tokens' => 20, 'calls' => 2 },
-                   'Translator' => { 'input_tokens' => 40, 'output_tokens' => 8, 'calls' => 1 } }, @run.reload.token_counts)
-    assert update(@manager, input_tokens: 1, token_bot: 'Wizard').first.error?
-    assert update(@judge, token_bot: 'Judge').first.error?
-    assert update(@judge).first.error?
+    assert_equal 'judge_review', @run.reload.status
+    assert update(@judge, status: 'approved').first.error?, 'a Judge cannot approve its own ruling over MCP any more'
+    assert update(@translator, status: 'approved').first.error?
+    assert_equal 'judge_review', @run.reload.status
   end
 
-  test 'status and tokens in one call are atomic: a refused move leaves the counts unchanged' do
-    r, = update(@judge, status: 'approved', input_tokens: 999, output_tokens: 999)
-    assert r.error?
-    assert_equal({}, @run.reload.token_counts)
-    assert_equal 'queued', @run.status
-    data(update(@manager, status: 'in_progress', input_tokens: 3, output_tokens: 1))
-    assert_equal ['in_progress', { 'Manager' => { 'input_tokens' => 3, 'output_tokens' => 1, 'calls' => 1 } }], @run.reload.values_at(:status, :token_counts)
-  end
-
-  test 'update needs the write scope and a bot name; unknown runs are refused; the call is logged' do
+  test 'update needs the write scope and a role; unknown runs are refused; the call is logged' do
+    in_judge_review!
+    judge_rules!
     reader = GrokBotConnection.create!(name: 'R', scopes: %w[translation_runs])
-    r, text = update(reader, status: 'in_progress')
+    r, text = update(reader, status: 'approved')
     assert r.error?
     assert_match(/not allowed/, text)
-    @translator.update_column(:bot_name, nil)
-    r, text = update(@translator, status: 'in_progress')
+    @manager.update_column(:bot_name, nil)
+    r, text = update(@manager, status: 'approved')
     assert r.error?
-    assert_match(/not assigned to a bot/, text)
-    assert_equal 'queued', @run.reload.status
-    assert call(LsvMcp::Tools::UpdateTranslationRun, @judge, translation_run_id: 'TR-404', status: 'in_progress').first.error?
-    assert_difference -> { @judge.tool_calls.where(tool_name: 'update_translation_run').count }, 1 do
-      update(@judge, input_tokens: 1)
+    assert_match(/no role/, text)
+    assert_equal 'judge_review', @run.reload.status
+    @manager.update_column(:bot_name, 'Manager')
+    assert call(LsvMcp::Tools::UpdateTranslationRun, @manager, translation_run_id: 'TR-404', status: 'approved').first.error?
+    assert_difference -> { @manager.tool_calls.where(tool_name: 'update_translation_run').count }, 1 do
+      update(@manager, status: 'approved')
     end
+  end
+
+  test 'run status and tokens can no longer be reported or moved by any bot tool' do
+    assert_equal %w[update_translation_run], LsvMcp::Server::TOOLS.select(&:writes?).map(&:tool_name).grep(/translation_run/)
+    # the status table survives for the app layer, but no tool calls it
+    assert_respond_to TranslationRun.new, :advance!
+    refute LsvMcp::Server::TOOLS.any? { |t| File.read(t.instance_method(:run).source_location.first).include?('advance!') }
+    refute LsvMcp::Server::TOOLS.any? { |t| File.read(t.instance_method(:run).source_location.first).include?('add_tokens!') }
   end
 
   test 'there is no tool to create or delete runs, and the database refuses deletes of runs with history' do

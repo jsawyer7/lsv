@@ -11,12 +11,13 @@ class McpTranslationRunFlowTest < ActionDispatch::IntegrationTest
     ActiveRecord::Base.connection.reset_pk_sequence!('decision_trails')
     @verse = make_verse(content: VERSE)
     @run = make_run(text_content: @verse, assigned_bots: %w[Translator Rules\ Checker Judge Manager])
-    scopes = %w[translation_runs translation_runs_write decision_trail decision_trail_write]
+    # Bots read runs and the whole trail and append their own output. Only the Manager can touch a run (its outcome) or the final verse.
+    scopes = %w[translation_runs decision_trail decision_trail_write]
     @tokens = {}
     ['Translator', 'Rules Checker', 'Judge'].each do |name|
       @tokens[name] = GrokBotConnection.create!(name: name, bot_name: name, scopes: scopes).plain_token
     end
-    @tokens['Manager'] = GrokBotConnection.create!(name: 'Manager', bot_name: 'Manager', scopes: scopes + %w[verse_write]).plain_token
+    @tokens['Manager'] = GrokBotConnection.create!(name: 'Manager', bot_name: 'Manager', scopes: scopes + %w[translation_runs_write verse_write]).plain_token
   end
 
   def rpc(as, method, params = nil)
@@ -34,7 +35,12 @@ class McpTranslationRunFlowTest < ActionDispatch::IntegrationTest
     [reply['result']['isError'], (JSON.parse(text) rescue text)]
   end
 
-  def status(as, to, **extra)
+  # What the app (or an admin on the dashboard) does: bots cannot move a run through these statuses.
+  def app_moves(run, status, **attrs)
+    run.update!({ status: status }.merge(attrs))
+  end
+
+  def outcome(as, to, **extra)
     tool(as, 'update_translation_run', { translation_run_id: 'TR-001', status: to }.merge(extra))
   end
 
@@ -42,14 +48,20 @@ class McpTranslationRunFlowTest < ActionDispatch::IntegrationTest
     tool(as, 'record_decision', { translation_run_id: 'TR-001', round_number: round, output_type: type, output_text: text }.merge(extra))
   end
 
-  test 'a verse goes from queued to approved and the Manager writes the final verse' do
-    refute status('Manager', 'in_progress', input_tokens: 10, output_tokens: 2).first
+  test 'the app moves a verse through its statuses, the bots record their work, and the Manager records the outcome and the final verse' do
+    app_moves(@run, 'in_progress', started_at: Time.current)
     refute decide('Translator', 'draft', 'Draft one.', confidence: 'medium').first
-    refute status('Translator', 'rules_review', input_tokens: 500, output_tokens: 120).first
+    app_moves(@run, 'rules_review')
     refute decide('Rules Checker', 'review', 'Complies.').first
-    refute status('Rules Checker', 'judge_review', input_tokens: 300, output_tokens: 60).first
+    app_moves(@run, 'judge_review')
     refute decide('Judge', 'ruling', 'Approved.', confidence: 'high').first
-    err, got = status('Judge', 'approved', input_tokens: 200, output_tokens: 30)
+
+    # the Judge cannot approve its own ruling: it has no such tool
+    err, = outcome('Judge', 'approved')
+    assert err
+    assert_equal 'judge_review', @run.reload.status
+
+    err, got = outcome('Manager', 'approved')
     refute err, got
     assert_equal 'approved', got['translation_run']['status']
 
@@ -59,65 +71,77 @@ class McpTranslationRunFlowTest < ActionDispatch::IntegrationTest
     assert_equal VERSE, TextContent.unscoped.find(@verse.id).content
 
     _, run = tool('Judge', 'get_translation_run', { translation_run_id: 'TR-001' })
-    counts = run['translation_run']['token_counts']
-    assert_equal({ 'Manager' => 10, 'Translator' => 500, 'Rules Checker' => 300, 'Judge' => 200 }, counts.transform_values { |c| c['input_tokens'] })
-    _, trail = tool('Manager', 'list_decisions', { translation_run_id: 'TR-001' })
-    assert_equal [['Translator', 'draft'], ['Rules Checker', 'review'], ['Judge', 'ruling']], trail['decisions'].map { |d| d.values_at('bot_name', 'output_type') }
+    assert_equal({}, run['translation_run']['token_counts'], 'bots report no tokens: that is the app layer')
+    # every bot reads the whole trail of the run, whoever wrote it
+    ['Translator', 'Rules Checker', 'Judge', 'Manager'].each do |reader|
+      _, trail = tool(reader, 'list_decisions', { translation_run_id: 'TR-001' })
+      assert_equal [['Translator', 'draft'], ['Rules Checker', 'review'], ['Judge', 'ruling']], trail['decisions'].map { |d| d.values_at('bot_name', 'output_type') }, reader
+    end
     refute_includes run.to_json, VERSE
     refute_includes run.to_json, 'In beginning God created'
   end
 
-  test 'two failed rounds escalate to Jeff, and a challenge starts as a new row' do
-    status('Manager', 'in_progress')
-    status('Translator', 'rules_review')
-    status('Rules Checker', 'in_progress')
-    assert_equal 2, @run.reload.current_round
-    status('Translator', 'rules_review')
-    status('Rules Checker', 'judge_review')
-    _, got = status('Judge', 'in_progress')
-    assert_equal ['escalated', true], [got['translation_run']['status'], got['auto_escalated']]
+  test 'two failed rounds are escalated by the app, and a challenge starts as a new row' do
+    app_moves(@run, 'in_progress')
+    app_moves(@run, 'rules_review')
+    app_moves(@run, 'in_progress', current_round: 2)
+    app_moves(@run, 'judge_review')
+    refute decide('Judge', 'ruling', 'Rejected twice.', round: 2).first
+    app_moves(@run, 'escalated')
     err, = decide('Manager', 'escalation', 'x')
     assert err, 'Manager is not a Decision Trail author'
-    refute decide('Judge', 'escalation', 'Packaged for Jeff.').first
+    refute decide('Judge', 'escalation', 'Packaged for Jeff.', round: 2).first
+    err, = outcome('Manager', 'approved')
+    assert err, 'an escalated run is Jeff\'s: the Manager cannot approve it'
+    assert_equal 'escalated', @run.reload.status
     assert_equal 1, TranslationRun.count
 
     challenge = make_run(text_content: @verse, run_type: 'challenge', parent_run: @run)
     _, got = tool('Judge', 'get_translation_run', { translation_run_id: challenge.translation_run_id })
     assert_equal ['challenge', 'TR-001', 'queued', 1], got['translation_run'].values_at('run_type', 'parent_run_id', 'status', 'current_round')
-    assert_equal 'escalated', @run.reload.status
   end
 
-  test 'over the wire a bot cannot change forbidden fields, set the round, or write as another bot' do
-    [{ parent_run_id: 'TR-002' }, { current_round: 2 }, { run_type: 'original' }, { notes: 'x' }, { assigned_bots: ['Judge'] }, { corpus: 'Quran' }].each do |extra|
-      err, = status('Translator', 'in_progress', **extra)
+  test 'over the wire not even the Manager can change anything but the outcome, and no bot can write as another bot' do
+    app_moves(@run, 'judge_review')
+    refute decide('Judge', 'ruling', 'ok').first
+    [{ parent_run_id: 'TR-002' }, { current_round: 2 }, { run_type: 'original' }, { notes: 'x' }, { assigned_bots: ['Judge'] },
+     { corpus: 'Quran' }, { input_tokens: 5 }, { token_bot: 'Translator' }].each do |extra|
+      err, = outcome('Manager', 'approved', **extra)
       assert err, extra.to_s
     end
-    assert_equal ['queued', 1, nil, 'original'], @run.reload.values_at(:status, :current_round, :parent_run_id, :run_type)
-    err, = tool('Judge', 'update_translation_run', { translation_run_id: 'TR-001', input_tokens: 5, token_bot: 'Translator' })
+    err, = tool('Manager', 'update_translation_run', { translation_run_id: 'TR-001', status: 'in_progress' })
     assert err
+    assert_equal ['judge_review', 1, nil, 'original', {}], @run.reload.values_at(:status, :current_round, :parent_run_id, :run_type, :token_counts)
     err, = decide('Judge', 'ruling', 'x', bot_name: 'Translator')
     assert err
-    assert_equal({}, @run.reload.token_counts)
+    err, = decide('Judge', 'ruling', 'x', recorded_by: 'Somebody Else')
+    assert err
   end
 
   test 'there is no way over MCP to create, delete or re-parent a run' do
     %w[create_translation_run delete_translation_run destroy_translation_run update_parent_run set_parent_run create_challenge new_translation_run].each do |name|
-      assert_nil rpc('Judge', 'tools/call', { name: name, arguments: { translation_run_id: 'TR-001', parent_run_id: 'TR-001' } })['result'], name
+      assert_nil rpc('Manager', 'tools/call', { name: name, arguments: { translation_run_id: 'TR-001', parent_run_id: 'TR-001' } })['result'], name
     end
     assert_equal 1, TranslationRun.count
   end
 
-  test 'only the Manager connection sees write_final_verse' do
+  test 'only the Manager connection sees the two run/verse write tools; every bot reads runs' do
     names = ->(who) { rpc(who, 'tools/list')['result']['tools'].map { |t| t['name'] } }
     assert_includes names.call('Manager'), 'write_final_verse'
-    ['Translator', 'Rules Checker', 'Judge'].each { |b| refute_includes names.call(b), 'write_final_verse' }
-    %w[get_translation_run list_translation_runs update_translation_run].each { |t| assert_includes names.call('Judge'), t }
+    assert_includes names.call('Manager'), 'update_translation_run'
+    ['Translator', 'Rules Checker', 'Judge'].each do |b|
+      refute_includes names.call(b), 'write_final_verse'
+      refute_includes names.call(b), 'update_translation_run'
+      %w[get_translation_run list_translation_runs list_decisions get_decision record_decision].each { |t| assert_includes names.call(b), t }
+    end
   end
 
   test 'a disabled connection can no longer update runs' do
-    GrokBotConnection.find_by!(bot_name: 'Judge').update!(enabled: false)
-    rpc('Judge', 'tools/call', { name: 'update_translation_run', arguments: { translation_run_id: 'TR-001', status: 'in_progress' } })
+    app_moves(@run, 'judge_review')
+    refute decide('Judge', 'ruling', 'ok').first
+    GrokBotConnection.find_by!(bot_name: 'Manager').update!(enabled: false)
+    rpc('Manager', 'tools/call', { name: 'update_translation_run', arguments: { translation_run_id: 'TR-001', status: 'approved' } })
     assert_response :unauthorized
-    assert_equal 'queued', @run.reload.status
+    assert_equal 'judge_review', @run.reload.status
   end
 end

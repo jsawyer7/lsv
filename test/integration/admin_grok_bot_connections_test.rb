@@ -70,6 +70,22 @@ class AdminGrokBotConnectionsTest < ActionDispatch::IntegrationTest
     assert_includes response.body, 'lookup_name'
   end
 
+  test 'the connection page shows every action: disable, regenerate the token, edit and back' do
+    sign_in @admin
+    connection = GrokBotConnection.create!(name: 'Bot', scopes: %w[dictionary])
+    get admin_grok_bot_connection_path(connection)
+    assert_select "a[href='#{toggle_admin_grok_bot_connection_path(connection)}']", text: 'Disable'
+    assert_select "a[href='#{regenerate_token_admin_grok_bot_connection_path(connection)}']", text: 'Regenerate Token'
+    assert_select "a[href='#{edit_admin_grok_bot_connection_path(connection)}']", text: 'Edit'
+    assert_select "a[href='#{admin_grok_bot_connections_path}']", text: 'Back'
+    connection.update!(enabled: false)
+    get admin_grok_bot_connection_path(connection)
+    assert_select "a[href='#{toggle_admin_grok_bot_connection_path(connection)}']", text: 'Enable'
+    get admin_grok_bot_connections_path
+    assert_select "a[href='#{new_admin_grok_bot_connection_path}']", text: 'New Connection'
+    assert_select "a[href='#{admin_bot_groups_path}']", text: 'Bot Groups'
+  end
+
   test 'non-admins cannot manage connections' do
     user = User.create!(email: 'user@example.com', password: 'password123', confirmed_at: Time.current)
     sign_in user

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
+ActiveRecord::Schema[7.0].define(version: 2026_12_03_100100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -300,8 +300,8 @@ ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
     t.index ["updated_by_id"], name: "index_book_briefs_on_updated_by_id"
     t.check_constraint "active = (status::text = 'active'::text)", name: "book_briefs_active_matches_status_check"
     t.check_constraint "book_brief_id::text ~ '^BB-[0-9]{3,}$'::text", name: "book_briefs_id_format_check"
-    t.check_constraint "corpus::text = ANY (ARRAY['Hebrew OT'::character varying, 'Greek OT/LXX'::character varying, 'Greek NT'::character varying, 'Quran'::character varying]::text[])", name: "book_briefs_corpus_check"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'retired'::character varying, 'draft'::character varying]::text[])", name: "book_briefs_status_check"
+    t.check_constraint "corpus::text = ANY (ARRAY['Hebrew OT'::character varying::text, 'Greek OT/LXX'::character varying::text, 'Greek NT'::character varying::text, 'Quran'::character varying::text])", name: "book_briefs_corpus_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'retired'::character varying::text, 'draft'::character varying::text])", name: "book_briefs_status_check"
     t.check_constraint "version >= 1", name: "book_briefs_version_check"
   end
 
@@ -312,6 +312,19 @@ ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["code"], name: "index_books_on_code", unique: true
+  end
+
+  create_table "bot_groups", force: :cascade do |t|
+    t.string "code", limit: 10, null: false
+    t.string "name", limit: 100, null: false
+    t.text "description"
+    t.string "role"
+    t.string "scopes", default: [], null: false, array: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["code"], name: "index_bot_groups_on_code", unique: true
+    t.check_constraint "code::text ~ '^[A-Z][A-Z0-9]{1,9}$'::text", name: "bot_groups_code_check"
+    t.check_constraint "role IS NULL OR (role::text = ANY (ARRAY['Lexicon'::character varying, 'Book Owner'::character varying, 'Translator'::character varying, 'Rules Checker'::character varying, 'Judge'::character varying, 'Manager'::character varying]::text[]))", name: "bot_groups_role_check"
   end
 
   create_table "canon_books", force: :cascade do |t|
@@ -507,9 +520,9 @@ ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
     t.index ["source_id"], name: "index_corpus_sources_on_source_id"
     t.index ["updated_by_id"], name: "index_corpus_sources_on_updated_by_id"
     t.check_constraint "active = (status::text = 'active'::text)", name: "corpus_sources_active_matches_status_check"
-    t.check_constraint "corpus::text = ANY (ARRAY['Hebrew OT'::character varying, 'Greek OT/LXX'::character varying, 'Greek NT'::character varying, 'Quran'::character varying]::text[])", name: "corpus_sources_corpus_check"
+    t.check_constraint "corpus::text = ANY (ARRAY['Hebrew OT'::character varying::text, 'Greek OT/LXX'::character varying::text, 'Greek NT'::character varying::text, 'Quran'::character varying::text])", name: "corpus_sources_corpus_check"
     t.check_constraint "corpus_sources_id::text ~ '^CS-[0-9]{3,}$'::text", name: "corpus_sources_id_format_check"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'retired'::character varying, 'draft'::character varying]::text[])", name: "corpus_sources_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'retired'::character varying::text, 'draft'::character varying::text])", name: "corpus_sources_status_check"
     t.check_constraint "version >= 1", name: "corpus_sources_version_check"
   end
 
@@ -524,16 +537,18 @@ ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
     t.string "confidence"
     t.datetime "created_at", default: -> { "now()" }, null: false
     t.string "client_request_id", limit: 100
+    t.string "recorded_by", limit: 100
     t.index ["bot_name"], name: "index_decision_trails_on_bot_name"
     t.index ["decision_id"], name: "index_decision_trails_on_decision_id", unique: true
     t.index ["translation_run_id", "bot_name", "round_number", "client_request_id"], name: "index_decision_trails_on_run_bot_round_request", unique: true
     t.index ["translation_run_id", "round_number", "bot_name"], name: "index_decision_trails_on_run_round_bot"
-    t.check_constraint "bot_name::text = ANY (ARRAY['Lexicon'::character varying, 'Book Owner'::character varying, 'Translator'::character varying, 'Rules Checker'::character varying, 'Judge'::character varying]::text[])", name: "decision_trails_bot_name_check"
+    t.check_constraint "bot_name::text = ANY (ARRAY['Lexicon'::character varying::text, 'Book Owner'::character varying::text, 'Translator'::character varying::text, 'Rules Checker'::character varying::text, 'Judge'::character varying::text])", name: "decision_trails_bot_name_check"
     t.check_constraint "btrim(output_text) <> ''::text", name: "decision_trails_output_text_check"
     t.check_constraint "client_request_id IS NULL OR btrim(client_request_id::text) <> ''::text", name: "decision_trails_client_request_id_check"
-    t.check_constraint "confidence IS NULL OR (confidence::text = ANY (ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying]::text[]))", name: "decision_trails_confidence_check"
+    t.check_constraint "confidence IS NULL OR (confidence::text = ANY (ARRAY['high'::character varying::text, 'medium'::character varying::text, 'low'::character varying::text]))", name: "decision_trails_confidence_check"
     t.check_constraint "decision_id::text ~ '^DT-[0-9]{3,}$'::text", name: "decision_trails_id_format_check"
-    t.check_constraint "output_type::text = ANY (ARRAY['word_file'::character varying, 'context_note'::character varying, 'draft'::character varying, 'review'::character varying, 'ruling'::character varying, 'escalation'::character varying]::text[])", name: "decision_trails_output_type_check"
+    t.check_constraint "output_type::text = ANY (ARRAY['word_file'::character varying::text, 'context_note'::character varying::text, 'draft'::character varying::text, 'review'::character varying::text, 'ruling'::character varying::text, 'escalation'::character varying::text])", name: "decision_trails_output_type_check"
+    t.check_constraint "recorded_by IS NULL OR btrim(recorded_by::text) <> ''::text", name: "decision_trails_recorded_by_check"
     t.check_constraint "round_number >= 1", name: "decision_trails_round_check"
   end
 
@@ -633,9 +648,11 @@ ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.string "bot_name"
+    t.bigint "bot_group_id"
+    t.index ["bot_group_id"], name: "index_grok_bot_connections_on_bot_group_id"
     t.index ["created_by_id"], name: "index_grok_bot_connections_on_created_by_id"
     t.index ["token_digest"], name: "index_grok_bot_connections_on_token_digest", unique: true
-    t.check_constraint "bot_name IS NULL OR (bot_name::text = ANY (ARRAY['Lexicon'::character varying, 'Book Owner'::character varying, 'Translator'::character varying, 'Rules Checker'::character varying, 'Judge'::character varying, 'Manager'::character varying]::text[]))", name: "grok_bot_connections_bot_name_check"
+    t.check_constraint "bot_name IS NULL OR (bot_name::text = ANY (ARRAY['Lexicon'::character varying::text, 'Book Owner'::character varying::text, 'Translator'::character varying::text, 'Rules Checker'::character varying::text, 'Judge'::character varying::text, 'Manager'::character varying::text]))", name: "grok_bot_connections_bot_name_check"
   end
 
   create_table "grok_bot_tool_calls", force: :cascade do |t|
@@ -807,8 +824,8 @@ ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
     t.index ["updated_by_id"], name: "index_rules_on_updated_by_id"
     t.check_constraint "active = (status::text = 'active'::text)", name: "rules_active_matches_status_check"
     t.check_constraint "corpus_scope::text = 'Hebrew OT'::text AND rule_id::text ~ '^R-HEB-[0-9]{3,}$'::text OR corpus_scope::text = 'Greek OT/LXX'::text AND rule_id::text ~ '^R-LXX-[0-9]{3,}$'::text OR corpus_scope::text = 'Greek NT'::text AND rule_id::text ~ '^R-GNT-[0-9]{3,}$'::text OR corpus_scope::text = 'Quran'::text AND rule_id::text ~ '^R-QUR-[0-9]{3,}$'::text", name: "rules_id_matches_corpus_check"
-    t.check_constraint "corpus_scope::text = ANY (ARRAY['Hebrew OT'::character varying, 'Greek OT/LXX'::character varying, 'Greek NT'::character varying, 'Quran'::character varying]::text[])", name: "rules_corpus_scope_check"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'retired'::character varying, 'draft'::character varying]::text[])", name: "rules_status_check"
+    t.check_constraint "corpus_scope::text = ANY (ARRAY['Hebrew OT'::character varying::text, 'Greek OT/LXX'::character varying::text, 'Greek NT'::character varying::text, 'Quran'::character varying::text])", name: "rules_corpus_scope_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'retired'::character varying::text, 'draft'::character varying::text])", name: "rules_status_check"
     t.check_constraint "version >= 1", name: "rules_version_check"
   end
 
@@ -999,12 +1016,12 @@ ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
     t.index ["translation_run_id"], name: "index_translation_runs_on_translation_run_id", unique: true
     t.check_constraint "(run_type::text = 'challenge'::text) = (parent_run_id IS NOT NULL)", name: "translation_runs_parent_matches_type_check"
     t.check_constraint "assigned_bots <@ ARRAY['Lexicon'::character varying, 'Book Owner'::character varying, 'Translator'::character varying, 'Rules Checker'::character varying, 'Judge'::character varying, 'Manager'::character varying]", name: "translation_runs_assigned_bots_check"
-    t.check_constraint "corpus::text = ANY (ARRAY['Hebrew OT'::character varying, 'Greek OT/LXX'::character varying, 'Greek NT'::character varying, 'Quran'::character varying]::text[])", name: "translation_runs_corpus_check"
+    t.check_constraint "corpus::text = ANY (ARRAY['Hebrew OT'::character varying::text, 'Greek OT/LXX'::character varying::text, 'Greek NT'::character varying::text, 'Quran'::character varying::text])", name: "translation_runs_corpus_check"
     t.check_constraint "current_round >= 1 AND current_round <= 2", name: "translation_runs_current_round_check"
     t.check_constraint "jsonb_typeof(token_counts) = 'object'::text", name: "translation_runs_token_counts_check"
     t.check_constraint "parent_run_id IS NULL OR parent_run_id <> id", name: "translation_runs_not_own_parent_check"
-    t.check_constraint "run_type::text = ANY (ARRAY['original'::character varying, 'challenge'::character varying]::text[])", name: "translation_runs_run_type_check"
-    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'in_progress'::character varying, 'rules_review'::character varying, 'judge_review'::character varying, 'escalated'::character varying, 'approved'::character varying, 'rejected'::character varying]::text[])", name: "translation_runs_status_check"
+    t.check_constraint "run_type::text = ANY (ARRAY['original'::character varying::text, 'challenge'::character varying::text])", name: "translation_runs_run_type_check"
+    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying::text, 'in_progress'::character varying::text, 'rules_review'::character varying::text, 'judge_review'::character varying::text, 'escalated'::character varying::text, 'approved'::character varying::text, 'rejected'::character varying::text])", name: "translation_runs_status_check"
     t.check_constraint "translation_run_id::text ~ '^TR-[0-9]{3,}$'::text", name: "translation_runs_id_format_check"
   end
 
@@ -1100,10 +1117,10 @@ ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
     t.index ["updated_by_id"], name: "index_workflow_rules_on_updated_by_id"
     t.check_constraint "active = (status::text = 'active'::text)", name: "workflow_rules_active_matches_status_check"
     t.check_constraint "btrim(applies_to::text) <> ''::text", name: "workflow_rules_applies_to_check"
-    t.check_constraint "category::text = ANY (ARRAY['routing'::character varying, 'communication_limit'::character varying, 'judge_behavior'::character varying, 'escalation'::character varying, 'manager_behavior'::character varying]::text[])", name: "workflow_rules_category_check"
-    t.check_constraint "corpus_scope::text = ANY (ARRAY['Hebrew OT'::character varying, 'Greek OT/LXX'::character varying, 'Greek NT'::character varying, 'Quran'::character varying, 'all'::character varying]::text[])", name: "workflow_rules_corpus_scope_check"
+    t.check_constraint "category::text = ANY (ARRAY['routing'::character varying::text, 'communication_limit'::character varying::text, 'judge_behavior'::character varying::text, 'escalation'::character varying::text, 'manager_behavior'::character varying::text])", name: "workflow_rules_category_check"
+    t.check_constraint "corpus_scope::text = ANY (ARRAY['Hebrew OT'::character varying::text, 'Greek OT/LXX'::character varying::text, 'Greek NT'::character varying::text, 'Quran'::character varying::text, 'all'::character varying::text])", name: "workflow_rules_corpus_scope_check"
     t.check_constraint "rule_id::text ~ '^WR-[0-9]{3,}$'::text", name: "workflow_rules_id_format_check"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'retired'::character varying, 'draft'::character varying]::text[])", name: "workflow_rules_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'retired'::character varying::text, 'draft'::character varying::text])", name: "workflow_rules_status_check"
     t.check_constraint "version >= 1", name: "workflow_rules_version_check"
   end
 
@@ -1145,6 +1162,7 @@ ActiveRecord::Schema[7.0].define(version: 2026_12_01_100100) do
   add_foreign_key "evidences", "claims"
   add_foreign_key "follows", "users"
   add_foreign_key "follows", "users", column: "followed_user"
+  add_foreign_key "grok_bot_connections", "bot_groups", on_delete: :restrict
   add_foreign_key "grok_bot_connections", "users", column: "created_by_id", on_delete: :nullify
   add_foreign_key "grok_bot_tool_calls", "grok_bot_connections", on_delete: :cascade
   add_foreign_key "group_memberships", "groups"
