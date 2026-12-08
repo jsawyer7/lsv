@@ -161,4 +161,33 @@ class AdminBotGroupsTest < ActionDispatch::IntegrationTest
     put admin_grok_bot_connection_path(c), params: { grok_bot_connection: { scopes: ['', 'scripture'], bot_name: 'Judge' } }
     assert_equal [%w[scripture], 'Judge'], [c.reload.scopes, c.acting_as]
   end
+
+  test 'the form lists READ boxes before WRITE boxes, marks the Manager-only ones and wires the role switch' do
+    sign_in @admin
+    get new_admin_bot_group_path
+    labels = css_select('input[type=checkbox][name="bot_group[scopes][]"]').map { |i| i['value'] }
+    reads = labels.take_while { |v| !GrokBotConnection::WRITE_SCOPES.include?(v) }
+    assert_equal GrokBotConnection::SCOPES.keys - GrokBotConnection::WRITE_SCOPES, reads
+    assert_equal GrokBotConnection::WRITE_SCOPES.sort, (labels - reads).sort
+    assert_includes response.body, 'READ: Translation Runs'
+    assert_includes response.body, 'WRITE: Translation Runs Write [Manager role only]'
+    assert_includes response.body, 'WRITE: Verse Write [Manager role only]'
+    assert_includes response.body, '#bot_group_role'
+    assert_includes response.body, 'translation_runs_write'
+  end
+
+  test 'a refused save shows the reason at the top of the page, and nothing is saved' do
+    sign_in @admin
+    post admin_bot_groups_path, params: { bot_group: { code: 'TRNS', name: 'x', role: 'Book Owner', scopes: %w[governance translation_runs_write] } }
+    assert_response :success
+    assert_select 'ul.errors li', text: /Role must be Manager for access that has translation_runs_write/
+    assert_nil BotGroup.find_by(code: 'TRNS')
+  end
+
+  test 'the connection form uses the same READ then WRITE list' do
+    sign_in @admin
+    get new_admin_grok_bot_connection_path
+    assert_includes response.body, 'READ: Governance'
+    assert_includes response.body, 'WRITE: Decision Trail Write'
+  end
 end

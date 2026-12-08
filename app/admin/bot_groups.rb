@@ -160,15 +160,35 @@ ActiveAdmin.register BotGroup do
         h5(class: "mb-0") { i(class: "ri ri-team-line me-2"); text_node "Group" }
       end
       div class: "card-body p-5" do
-        f.semantic_errors
+        f.semantic_errors(*f.object.errors.attribute_names)
         f.inputs do
           f.input :code, hint: "2-10 capital letters or digits, e.g. RL. Name the bots in the group after it (RL - Rules Bot Team #1).", input_html: { class: "form-control" }
           f.input :name, hint: "e.g. Rules Bots", input_html: { class: "form-control" }
           f.input :description, as: :text, input_html: { rows: 3, class: "form-control" }
           f.input :role, as: :select, collection: GrokBotConnection::BOT_NAMES, include_blank: "— none —",
-                         hint: "Which LSV role every bot in this group speaks as. Required for any WRITE access. Manager is required for run status and final verse."
-          f.input :scopes, as: :check_boxes, label: "Data the group can read / write",
-                           collection: GrokBotConnection::SCOPES.map { |key, label| ["#{key.titleize} — #{label}", key] }
+                         hint: "Which LSV role every bot in this group speaks as. One group has one role (make one group per role, e.g. Judge). Required for any WRITE access. Manager is required for the two Manager-only boxes."
+          f.input :scopes, as: :check_boxes, label: "Permissions (each box is its own permission: READ or WRITE)",
+                           collection: GrokBotConnection.scope_options,
+                           hint: "Tick only what this team needs. The WRITE boxes need a role above, and the [Manager role only] ones are disabled until the role is Manager."
+        end
+
+        script do
+          raw <<~JS.html_safe
+            (function () {
+              var role = document.querySelector('#bot_group_role');
+              if (!role) return;
+              var managerOnly = GrokBotConnection::MANAGER_ONLY_SCOPES.to_json;
+              function sync() {
+                document.querySelectorAll('input[type=checkbox][name$="[scopes][]"]').forEach(function (box) {
+                  if (managerOnly.indexOf(box.value) === -1) return;
+                  box.disabled = role.value !== 'Manager';
+                  if (box.disabled) box.checked = false;
+                });
+              }
+              role.addEventListener('change', sync);
+              sync();
+            })();
+          JS
         end
 
         div class: "mt-4 pt-4 border-top" do

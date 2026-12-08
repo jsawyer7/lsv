@@ -314,7 +314,7 @@ ActiveAdmin.register GrokBotConnection do
         h5(class: "mb-0") { i(class: "ri ri-robot-2-line me-2"); text_node "Connection" }
       end
       div class: "card-body p-5" do
-        f.semantic_errors
+        f.semantic_errors(*f.object.errors.attribute_names)
         f.inputs do
           f.input :name, hint: "Free text; it carries no permission. e.g. RL - Rules Bot Team #2. It is stored on every Decision Trail row this bot writes.",
                          input_html: { class: "form-control" }
@@ -324,8 +324,8 @@ ActiveAdmin.register GrokBotConnection do
                                     "If you pick a group, the role and data boxes below are ignored and cleared."
           f.input :bot_name, as: :select, label: "Role", collection: GrokBotConnection::BOT_NAMES, include_blank: "— none —",
                              hint: "Only when there is no group. Which LSV role this connection speaks as. Required for any WRITE access. What the Bot writes is recorded under this role, never one the Bot supplies."
-          f.input :scopes, as: :check_boxes, label: "Data the Bot can read / write (only when there is no group)",
-                           collection: GrokBotConnection::SCOPES.map { |key, label| ["#{key.titleize} — #{label}", key] }
+          f.input :scopes, as: :check_boxes, label: "Permissions (only when there is no group; each box is its own permission: READ or WRITE)",
+                           collection: GrokBotConnection.scope_options
           f.input :enabled, as: :boolean, label: "Enabled (the token works)"
         end
 

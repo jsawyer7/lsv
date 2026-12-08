@@ -31,6 +31,16 @@ class GrokBotConnection < ApplicationRecord
     'governance' => 'Governance: rules, workflow rules, and which source editions each corpus may use (read-only)'
   }.freeze
 
+  # Checkbox list for the admin forms: every READ box first, then every WRITE box, each labelled as such, with the
+  # Manager-only ones marked. (Each scope is its own box; "Translation Runs" is read-only, "... write" is separate.)
+  def self.scope_options
+    SCOPES.keys.sort_by { |k| [WRITE_SCOPES.include?(k) ? 1 : 0, SCOPES.keys.index(k)] }.map do |key|
+      kind = WRITE_SCOPES.include?(key) ? 'WRITE' : 'READ'
+      manager = MANAGER_ONLY_SCOPES.include?(key) ? ' [Manager role only]' : ''
+      ["#{kind}: #{key.titleize}#{manager} — #{SCOPES[key].sub(/\AWRITE( \(Manager only\))?: /, '')}", key]
+    end
+  end
+
   belongs_to :created_by, class_name: 'User', optional: true
   belongs_to :bot_group, optional: true
   has_many :tool_calls, class_name: 'GrokBotToolCall', dependent: :delete_all
