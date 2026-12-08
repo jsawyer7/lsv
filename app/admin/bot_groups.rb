@@ -177,7 +177,7 @@ ActiveAdmin.register BotGroup do
             (function () {
               var role = document.querySelector('#bot_group_role');
               if (!role) return;
-              var managerOnly = GrokBotConnection::MANAGER_ONLY_SCOPES.to_json;
+              var managerOnly = #{GrokBotConnection::MANAGER_ONLY_SCOPES.to_json};
               function sync() {
                 document.querySelectorAll('input[type=checkbox][name$="[scopes][]"]').forEach(function (box) {
                   if (managerOnly.indexOf(box.value) === -1) return;

@@ -173,7 +173,8 @@ class AdminBotGroupsTest < ActionDispatch::IntegrationTest
     assert_includes response.body, 'WRITE: Translation Runs Write [Manager role only]'
     assert_includes response.body, 'WRITE: Verse Write [Manager role only]'
     assert_includes response.body, '#bot_group_role'
-    assert_includes response.body, 'translation_runs_write'
+    assert_includes response.body, 'var managerOnly = ["translation_runs_write","verse_write"];'
+    refute_includes response.body, 'GrokBotConnection::'
   end
 
   test 'a refused save shows the reason at the top of the page, and nothing is saved' do
