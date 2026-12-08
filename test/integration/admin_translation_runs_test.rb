@@ -140,9 +140,10 @@ class AdminTranslationRunsTest < ActionDispatch::IntegrationTest
     get new_admin_grok_bot_connection_path
     assert_select 'select#grok_bot_connection_bot_name option[value=Manager]'
     %w[translation_runs translation_runs_write verse_write].each { |s| assert_select "input[value=#{s}]" }
-    assert_no_difference -> { GrokBotConnection.count } do
+    assert_difference -> { GrokBotConnection.count }, 1 do
       post admin_grok_bot_connections_path, params: { grok_bot_connection: { name: 'W', enabled: '1', bot_name: 'Judge', scopes: ['', 'verse_write'] } }
     end
+    assert_equal ['Judge', %w[verse_write]], GrokBotConnection.find_by!(name: 'W').values_at(:bot_name, :scopes)
     post admin_grok_bot_connections_path, params: { grok_bot_connection: { name: 'M', enabled: '1', bot_name: 'Manager', scopes: ['', 'verse_write', 'translation_runs'] } }
     assert_equal ['Manager', %w[verse_write translation_runs]], GrokBotConnection.find_by!(name: 'M').values_at(:bot_name, :scopes)
   end

@@ -16,7 +16,7 @@ Cross-cutting guarantees used by many rows:
   never deleted and identity/content columns never updated (model **and** database triggers); an "update" inserts the next version.
 - **Append-only** (`decision_trails`): database trigger rejects UPDATE / DELETE / TRUNCATE.
 - **MCP**: every tool runs in a read-only transaction except three explicit write tools: `record_decision` (any bot with
-  the write scope appends its own row), and the Manager-only `update_translation_run` (one field: the run's outcome) and
+  the write scope appends its own row), and the admin-granted `update_translation_run` (one field: the run's outcome) and
   `write_final_verse`. None can edit/delete anything else. Rules, Workflow Rules, Corpus Sources and Translation Runs are
   otherwise read-only over MCP; they are created and changed in the admin UI or by the app layer.
 - **Bot groups** (section 7): permissions come from a group code (RL, TR ...) that every bot of a team inherits, or from the
@@ -187,7 +187,7 @@ Cross-cutting guarantees used by many rows:
 | TR-2.13 | created_by | ✅ | The admin who created it. |
 | TR-2.14 | notes | ✅ | Free text edited by admins only; bots cannot write notes. |
 | TR-3.1 | Point each run to one Text Contents row. | ✅ | `text_content_id` NOT NULL. |
-| TR-3.2 | Have the Manager write the final approved verse to Text Contents.lsv_literal_reconstruction after Judge approval. | ✅ | `write_final_verse`: Manager only, run must be `approved` (the Manager records that once the Judge's ruling is in the Decision Trail), writes that one column only. |
+| TR-3.2 | Have the Manager write the final approved verse to Text Contents.lsv_literal_reconstruction after Judge approval. | ✅ | `write_final_verse`: needs the admin-granted `verse_write` scope (no role required), run must be `approved` (the Manager records that once the Judge's ruling is in the Decision Trail), writes that one column only. |
 | TR-3.3 | Never store verse text in Operations. | ✅ | Client clarification: means the **final approved verse** is never stored in an Operations table. Translation Runs hold metadata only (status, rounds, bots, token counts) and return a verse *reference*; the audit log stores length + digest only. Drafts are kept only as Decision Trail audit records. |
 | TR-3.4 | Spec the Decision Trail table later. | ✅ | Built (section 5) and linked to runs. |
 | TR-4.1 | Keep translation_run_id immutable. | ✅ | Model refuses a change and a database trigger rejects it. |
@@ -210,7 +210,7 @@ their permissions. Each line is traceable like the rows above (tests in `test/sp
 | BA-1.2 | (Jeff) Translation Runs are read-only for bots. | ✅ | Scope `translation_runs` = `get_translation_run`, `list_translation_runs`. Bots cannot create, delete, move, re-round, count tokens or annotate a run. The only exception is BA-2.1. |
 | BA-1.3 | (Jeff) The Decision Trail is write for bots, with no edit and no delete. | ✅ | `record_decision` appends the bot's own row; no tool edits or deletes; the table is append-only (model + database trigger). |
 | BA-1.4 | (Jeff) Bots need to read everything, as they work together to get final answers. | ✅ | Every bot with `decision_trail` reads every run's whole trail (DT-5.2); Governance, runs, briefs and verses are readable by scope. |
-| BA-2.1 | (Jeff) Make a single field available to MCP: update the run's status once it is complete. | ✅ | `update_translation_run` (scope `translation_runs_write`, Manager only): status approved or rejected, only from `judge_review` and only once the Judge's `ruling` for the current round is in the Decision Trail. Repeating the same outcome is a harmless retry; nothing else about the run can be sent. |
+| BA-2.1 | (Jeff) Make a single field available to MCP: update the run's status once it is complete. | ✅ | `update_translation_run` (scope `translation_runs_write`, granted by an admin to any group; no role required): status approved or rejected, only from `judge_review` and only once the Judge's `ruling` for the current round is in the Decision Trail. Repeating the same outcome is a harmless retry; nothing else about the run can be sent. |
 | BA-2.2 | (Jeff) The app layer creates runs and otherwise moves them through their statuses. | ✅ | `TranslationRun#advance!` (allowed moves, rounds, escalation, started_at/completed_at) and `add_tokens!` for the app; admin dashboard overrides. No MCP tool calls them. |
 | BA-3.1 | (Jeff) Many bots: do not align a bot name to the permission. | ✅ | A connection's `name` is free text and carries no permission. Permissions come from its group's (or its own) scopes; the role it speaks as comes from the group (or its own `bot_name`). |
 | BA-3.2 | (Jeff) A coded prefix identifies the permission set: "RL - Rules Bot Team #1" and "#2" both inherit RL. | ✅ | `BotGroup` (code RL, TR ...; admin page *Bot Groups*). A connection picks a group and inherits its scopes and role at every request: a new team member needs nothing else, and editing the group changes every member at once. The group is a field, not parsed from the name, so a typo cannot grant access. |

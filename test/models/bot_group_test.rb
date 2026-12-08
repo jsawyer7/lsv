@@ -47,21 +47,17 @@ class BotGroupTest < ActiveSupport::TestCase
     assert_match(/unknown values: users/, g.errors[:scopes].join)
   end
 
-  test 'a group that can write needs a role, and the Manager-only scopes need the Manager role' do
+  test 'a group that can write to the Decision Trail needs a role; the run outcome and verse writes need none' do
     refute BotGroup.new(code: 'RL', name: 'X', scopes: %w[decision_trail_write]).valid?
     assert BotGroup.new(code: 'RL', name: 'X', role: 'Translator', scopes: %w[decision_trail_write]).valid?
     %w[translation_runs_write verse_write].each do |scope|
-      bad = BotGroup.new(code: 'JD', name: 'X', role: 'Judge', scopes: [scope])
-      refute bad.valid?, scope
-      assert_match(/must be Manager/, bad.errors[:role].join)
-      assert BotGroup.new(code: 'MG', name: 'X', role: 'Manager', scopes: [scope]).valid?, scope
-      none = BotGroup.new(code: 'NR', name: 'X', scopes: [scope])
-      refute none.valid?, "#{scope} without a role"
+      %w[Judge Manager Translator].each { |role| assert BotGroup.new(code: 'JD', name: 'X', role: role, scopes: [scope]).valid?, "#{scope} as #{role}" }
+      assert BotGroup.new(code: 'NR', name: 'X', scopes: [scope]).valid?, "#{scope} without a role"
     end
-    # changing a saved group's role to one that cannot hold its scopes is refused too
-    manager = BotGroup.create!(code: 'MG', name: 'Managers', role: 'Manager', scopes: %w[verse_write])
-    refute manager.update(role: 'Judge')
-    assert_equal 'Manager', manager.reload.role
+    # but dropping the role from a group that writes to the Decision Trail is refused
+    writer = BotGroup.create!(code: 'WR', name: 'Writers', role: 'Judge', scopes: %w[decision_trail_write verse_write])
+    refute writer.update(role: nil)
+    assert_equal 'Judge', writer.reload.role
   end
 
   test 'a group with connections cannot be deleted, by the model or by the database' do

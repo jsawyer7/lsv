@@ -14,8 +14,6 @@ class GrokBotConnection < ApplicationRecord
   TOKEN_PREFIX = 'lsv_'.freeze
   BOT_NAMES = TranslationRun::BOT_NAMES
   WRITE_SCOPES = %w[decision_trail_write translation_runs_write verse_write].freeze
-  # Scopes only the Manager may hold (a group or connection that has one must have the Manager role).
-  MANAGER_ONLY_SCOPES = %w[translation_runs_write verse_write].freeze
 
   SCOPES = {
     'scripture' => 'Scripture texts: sources, books, canons, verses and word-by-word morphology',
@@ -24,20 +22,19 @@ class GrokBotConnection < ApplicationRecord
     'translations' => 'Verse translations',
     'book_briefs' => 'Book Briefs: literary, historical and structural summaries of books (read-only)',
     'translation_runs' => 'Translation Runs: read runs, their status, rounds and token counts (read-only, no verse text)',
-    'translation_runs_write' => 'WRITE (Manager only): lets the Manager set ONE field of a run, its status to approved or rejected, once the Judge has ruled. Nothing else about a run can be changed by a bot',
-    'verse_write' => 'WRITE (Manager only): lets the Manager write an APPROVED run\'s final verse to Text Contents.lsv_literal_reconstruction',
+    'translation_runs_write' => 'WRITE: lets the Bot set ONE field of a run, its status to approved or rejected, once the Judge has ruled. Nothing else about a run can be changed by a bot',
+    'verse_write' => 'WRITE: lets the Bot write an APPROVED run\'s final verse to Text Contents.lsv_literal_reconstruction',
     'decision_trail' => 'Decision Trail: read every bot\'s outputs for every Translation Run (read-only)',
     'decision_trail_write' => 'WRITE: lets this Bot append its OWN outputs to the Decision Trail (append-only: no edit, no delete; needs a role)',
     'governance' => 'Governance: rules, workflow rules, and which source editions each corpus may use (read-only)'
   }.freeze
 
   # Checkbox list for the admin forms: every READ box first, then every WRITE box, each labelled as such, with the
-  # Manager-only ones marked. (Each scope is its own box; "Translation Runs" is read-only, "... write" is separate.)
+  # (Each scope is its own box; "Translation Runs" is read-only, "... write" is separate.)
   def self.scope_options
     SCOPES.keys.sort_by { |k| [WRITE_SCOPES.include?(k) ? 1 : 0, SCOPES.keys.index(k)] }.map do |key|
       kind = WRITE_SCOPES.include?(key) ? 'WRITE' : 'READ'
-      manager = MANAGER_ONLY_SCOPES.include?(key) ? ' [Manager role only]' : ''
-      ["#{kind}: #{key.titleize}#{manager} — #{SCOPES[key].sub(/\AWRITE( \(Manager only\))?: /, '')}", key]
+      ["#{kind}: #{key.titleize} — #{SCOPES[key].sub(/\AWRITE: /, '')}", key]
     end
   end
 

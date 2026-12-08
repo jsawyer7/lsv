@@ -57,7 +57,7 @@ class AdminBotGroupsTest < ActionDispatch::IntegrationTest
   test 'a bad group is refused with its errors and nothing is saved' do
     sign_in @admin
     [{ code: 'R', name: 'x' }, { code: 'RL', name: '' }, { code: 'RL', name: 'x', scopes: ['decision_trail_write'] },
-     { code: 'JD', name: 'x', role: 'Judge', scopes: ['verse_write'] }, { code: 'RL', name: 'x', role: 'Wizard' }].each do |p|
+     { code: 'JD', name: 'x', role: 'Judge', scopes: ['users'] }, { code: 'RL', name: 'x', role: 'Wizard' }].each do |p|
       assert_no_difference -> { BotGroup.count } do
         post admin_bot_groups_path, params: { bot_group: p }
       end
@@ -162,7 +162,7 @@ class AdminBotGroupsTest < ActionDispatch::IntegrationTest
     assert_equal [%w[scripture], 'Judge'], [c.reload.scopes, c.acting_as]
   end
 
-  test 'the form lists READ boxes before WRITE boxes, marks the Manager-only ones and wires the role switch' do
+  test 'the form lists READ boxes before WRITE boxes, and has no Manager-only restriction' do
     sign_in @admin
     get new_admin_bot_group_path
     labels = css_select('input[type=checkbox][name="bot_group[scopes][]"]').map { |i| i['value'] }
@@ -170,19 +170,22 @@ class AdminBotGroupsTest < ActionDispatch::IntegrationTest
     assert_equal GrokBotConnection::SCOPES.keys - GrokBotConnection::WRITE_SCOPES, reads
     assert_equal GrokBotConnection::WRITE_SCOPES.sort, (labels - reads).sort
     assert_includes response.body, 'READ: Translation Runs'
-    assert_includes response.body, 'WRITE: Translation Runs Write [Manager role only]'
-    assert_includes response.body, 'WRITE: Verse Write [Manager role only]'
-    assert_includes response.body, '#bot_group_role'
-    assert_includes response.body, 'var managerOnly = ["translation_runs_write","verse_write"];'
-    refute_includes response.body, 'GrokBotConnection::'
+    assert_includes response.body, 'WRITE: Translation Runs Write'
+    assert_includes response.body, 'WRITE: Verse Write'
+    refute_includes response.body, 'Manager role only'
+    refute_includes response.body, 'managerOnly'
+    assert_select 'input[type=checkbox][value=verse_write]:not([disabled])'
   end
 
-  test 'a refused save shows the reason at the top of the page, and nothing is saved' do
+  test 'any role may hold the run outcome and verse write boxes (the admin decides); a refused save shows its reason' do
     sign_in @admin
-    post admin_bot_groups_path, params: { bot_group: { code: 'TRNS', name: 'x', role: 'Book Owner', scopes: %w[governance translation_runs_write] } }
+    post admin_bot_groups_path, params: { bot_group: { code: 'TRNS', name: 'x', role: 'Book Owner', scopes: %w[governance translation_runs_write verse_write] } }
+    assert_redirected_to admin_bot_group_path(BotGroup.find_by!(code: 'TRNS'))
+    assert_equal %w[governance translation_runs_write verse_write], BotGroup.find_by!(code: 'TRNS').scopes
+    post admin_bot_groups_path, params: { bot_group: { code: 'WR', name: 'x', scopes: %w[decision_trail_write] } }
     assert_response :success
-    assert_select 'ul.errors li', text: /Role must be Manager for access that has translation_runs_write/
-    assert_nil BotGroup.find_by(code: 'TRNS')
+    assert_select 'ul.errors li', text: /Role must be set for access that can write to the Decision Trail/
+    assert_nil BotGroup.find_by(code: 'WR')
   end
 
   test 'the connection form uses the same READ then WRITE list' do

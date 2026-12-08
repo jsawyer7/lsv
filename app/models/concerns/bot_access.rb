@@ -7,7 +7,6 @@ module BotAccess
   included do
     validate :scopes_are_known
     validate :writer_has_a_role
-    validate :manager_only_scopes_have_the_manager_role
   end
 
   private
@@ -17,18 +16,12 @@ module BotAccess
     errors.add(:scopes, "contains unknown values: #{unknown.join(', ')}") if unknown.any?
   end
 
-  # What a bot writes is recorded under its role, so a writer must have one.
+  # What a bot appends to the Decision Trail is recorded under its role, so that writer must have one. The run
+  # outcome and final verse writes (translation_runs_write, verse_write) need no role: an admin decides which
+  # groups get them, and every call is audited.
   def writer_has_a_role
-    return unless (GrokBotConnection::WRITE_SCOPES & access_scopes).any? && access_role.blank?
+    return unless access_scopes.include?('decision_trail_write') && access_role.blank?
 
-    errors.add(role_field, 'must be set for access that can write (Decision Trail, run status, final verse)')
-  end
-
-  def manager_only_scopes_have_the_manager_role
-    return if access_role.blank? || access_role == 'Manager'
-
-    (GrokBotConnection::MANAGER_ONLY_SCOPES & access_scopes).each do |scope|
-      errors.add(role_field, "must be Manager for access that has #{scope}")
-    end
+    errors.add(role_field, 'must be set for access that can write to the Decision Trail')
   end
 end

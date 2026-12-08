@@ -188,37 +188,29 @@ class TranslationRunToolsTest < ActiveSupport::TestCase
     assert_equal before, @run.reload.attributes.except('status', 'completed_at', 'updated_at')
   end
 
-  test 'only the Manager can record an outcome; any other role is refused even if it somehow holds the scope' do
+  test 'the outcome is recorded by any connection an admin gave translation_runs_write, whatever its role; others are refused' do
     in_judge_review!
     judge_rules!
-    # the model refuses the combination up front ...
-    judge = GrokBotConnection.new(name: 'J', bot_name: 'Judge', scopes: %w[translation_runs_write])
-    refute judge.valid?
-    assert_match(/must be Manager/, judge.errors.full_messages.to_sentence)
-    # ... and the tool still refuses it if the row was forced in
-    judge.save!(validate: false)
-    r, text = update(judge, status: 'approved')
-    assert r.error?
-    assert_match(/Only the Manager/, text)
-    assert_equal 'judge_review', @run.reload.status
-    assert update(@judge, status: 'approved').first.error?, 'a Judge cannot approve its own ruling over MCP any more'
+    # the default test bots hold no write scope, so none of them has the tool
+    assert update(@judge, status: 'approved').first.error?, 'a Judge without the scope cannot approve'
     assert update(@translator, status: 'approved').first.error?
     assert_equal 'judge_review', @run.reload.status
+    # an admin may grant the scope to any role (here a Judge and a role-less connection)
+    granted = GrokBotConnection.create!(name: 'J2', bot_name: 'Judge', scopes: %w[translation_runs_write])
+    r, = update(granted, status: 'approved')
+    refute r.error?
+    assert_equal 'approved', @run.reload.status
+    again = GrokBotConnection.create!(name: 'N', scopes: %w[translation_runs_write])
+    assert_equal true, data(update(again, status: 'approved'))['already_recorded']
   end
 
-  test 'update needs the write scope and a role; unknown runs are refused; the call is logged' do
+  test 'update needs the write scope; unknown runs are refused; the call is logged' do
     in_judge_review!
     judge_rules!
     reader = GrokBotConnection.create!(name: 'R', scopes: %w[translation_runs])
     r, text = update(reader, status: 'approved')
     assert r.error?
     assert_match(/not allowed/, text)
-    @manager.update_column(:bot_name, nil)
-    r, text = update(@manager, status: 'approved')
-    assert r.error?
-    assert_match(/no role/, text)
-    assert_equal 'judge_review', @run.reload.status
-    @manager.update_column(:bot_name, 'Manager')
     assert call(LsvMcp::Tools::UpdateTranslationRun, @manager, translation_run_id: 'TR-404', status: 'approved').first.error?
     assert_difference -> { @manager.tool_calls.where(tool_name: 'update_translation_run').count }, 1 do
       update(@manager, status: 'approved')
@@ -261,7 +253,7 @@ class TranslationRunToolsTest < ActiveSupport::TestCase
     assert_equal 'approved', @run.reload.status
   end
 
-  test 'only the Manager, only for an approved run, with the verse_write scope' do
+  test 'only for an approved run, with the verse_write scope (any role an admin granted it to)' do
     r, text = finalize
     assert r.error?
     assert_match(/Judge has approved/, text)
@@ -271,13 +263,6 @@ class TranslationRunToolsTest < ActiveSupport::TestCase
     end
     approve!
     assert_nil TextContent.unscoped.find(@verse.id).lsv_literal_reconstruction
-    judge_with_scope = GrokBotConnection.new(name: 'J', bot_name: 'Judge', scopes: %w[verse_write])
-    refute judge_with_scope.valid?
-    assert_match(/must be Manager/, judge_with_scope.errors.full_messages.to_sentence)
-    judge_with_scope.save!(validate: false)
-    r, text = finalize(judge_with_scope)
-    assert r.error?
-    assert_match(/Only the Manager/, text)
     no_scope = bot('Manager', %w[translation_runs_write])
     r, text = finalize(no_scope)
     assert r.error?

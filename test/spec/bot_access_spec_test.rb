@@ -52,16 +52,13 @@ class BotAccessSpecTest < ActionDispatch::IntegrationTest
 
   test 'BA-1.2 Translation Runs are read-only for bots' do
     assert_equal %w[get_translation_run list_translation_runs], LsvMcp::Server::TOOLS.select { |t| t.scope == 'translation_runs' }.map(&:tool_name).sort
-    # every non-Manager role, with every scope a non-Manager may hold, still has no tool that changes a run
-    non_manager_scopes = GrokBotConnection::SCOPES.keys - GrokBotConnection::MANAGER_ONLY_SCOPES
-    (TranslationRun::BOT_NAMES - ['Manager']).each do |role|
-      bot = bot_connection(role, non_manager_scopes)
+    # every role, with every scope except the two admin-granted write scopes, still has no tool that changes a run
+    plain_scopes = GrokBotConnection::SCOPES.keys - %w[translation_runs_write verse_write]
+    TranslationRun::BOT_NAMES.each do |role|
+      bot = bot_connection(role, plain_scopes)
       assert_empty tool_names(bot) & %w[update_translation_run write_final_verse], role
       assert mcp(bot, 'update_translation_run', { translation_run_id: 'TR-001', status: 'approved' }).first, role
     end
-    # a group that tried to give such a role the write scope would be invalid
-    refute BotGroup.new(code: 'JD', name: 'Judges', role: 'Judge', scopes: %w[translation_runs_write]).valid?
-    refute GrokBotConnection.new(name: 'J', bot_name: 'Judge', scopes: %w[translation_runs_write]).valid?
     assert_equal ['in_progress', 1, {}], @run.reload.values_at(:status, :current_round, :token_counts)
     reader = bot_connection(nil, %w[translation_runs])
     assert_equal 'in_progress', mcp_data(reader, 'get_translation_run', { translation_run_id: 'TR-001' })['translation_run']['status']
@@ -121,7 +118,9 @@ class BotAccessSpecTest < ActionDispatch::IntegrationTest
       assert mcp(manager, 'update_translation_run', { translation_run_id: 'TR-001', status: 'approved', extra => 1 }).first, extra
     end
     # nobody else has the tool
-    assert_empty tool_names(bot_connection('Judge', GrokBotConnection::SCOPES.keys - GrokBotConnection::MANAGER_ONLY_SCOPES)).grep(/update_translation_run/)
+    assert_empty tool_names(bot_connection('Judge', GrokBotConnection::SCOPES.keys - %w[translation_runs_write verse_write])).grep(/update_translation_run/)
+    # whoever an admin gave the scope to has it, whatever the role
+    assert_includes tool_names(bot_connection('Judge', %w[translation_runs_write])), 'update_translation_run'
   end
 
   test 'BA-2.2 the app layer creates runs and otherwise moves them through their statuses' do

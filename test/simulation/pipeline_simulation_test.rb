@@ -382,9 +382,8 @@ class PipelineSimulationTest < ActionDispatch::IntegrationTest
     group.update!(scopes: group.scopes + %w[governance])
     ['Translator', 'Translator #2', 'Translator #3'].each { |who| assert_includes tool_names(@bot.fetch(who)), 'list_rules', who }
 
-    # a group that holds a Manager-only scope must be the Manager's
-    bad = BotGroup.new(code: 'XX', name: 'Bad', role: 'Judge', scopes: %w[verse_write])
-    refute bad.valid?
+    # a group that can write to the Decision Trail must have a role
+    refute BotGroup.new(code: 'XX', name: 'Bad', scopes: %w[decision_trail_write]).valid?
     # a group with members cannot be deleted, so no token is ever orphaned
     refute group.destroy
     assert_equal 3, group.reload.grok_bot_connections.count

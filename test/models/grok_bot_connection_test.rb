@@ -107,13 +107,14 @@ class GrokBotConnectionTest < ActiveSupport::TestCase
     assert_nil GrokBotConnection.new(name: 'x').acting_as
   end
 
-  test 'on its own a connection needs a role to write, and only the Manager may hold the Manager-only scopes' do
+  test 'on its own a connection needs a role to write to the Decision Trail; the run outcome and verse writes need none' do
     nameless = GrokBotConnection.new(name: 'X', scopes: %w[decision_trail_write])
     refute nameless.valid?
     assert_match(/Bot name must be set/, nameless.errors.full_messages.to_sentence)
     %w[translation_runs_write verse_write].each do |scope|
-      refute GrokBotConnection.new(name: 'J', bot_name: 'Judge', scopes: [scope]).valid?, scope
+      assert GrokBotConnection.new(name: 'J', bot_name: 'Judge', scopes: [scope]).valid?, scope
       assert GrokBotConnection.new(name: 'M', bot_name: 'Manager', scopes: [scope]).valid?, scope
+      assert GrokBotConnection.new(name: 'N', scopes: [scope]).valid?, "#{scope} without a role"
     end
     assert GrokBotConnection.new(name: 'T', bot_name: 'Translator', scopes: %w[decision_trail_write]).valid?
     refute GrokBotConnection.new(name: 'W', bot_name: 'Wizard').valid?
